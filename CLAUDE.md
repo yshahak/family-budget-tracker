@@ -59,6 +59,7 @@ The bot is an Express server running in Cloud Run. Key modules:
 - **`notifier.mjs`** — Telegram message formatting. Exports `categoryKeyboard(txnId, category, ignored, backContext)` and `buildText()`. `backContext = { bucketName, month }` adds a back button to the keyboard.
 - **`status.mjs`** — `/status` command: monthly summary + per-bucket drill-down with clickable transaction buttons + month navigation. `buildBucketMessage()` returns `{ text, txns }`.
 - **`hapoalim-otp.mjs`** — watches browser pages for OTP prompt, relays code from Telegram via Firestore `otp_cache/hapoalim`. Triggered by `/hapoalim` Telegram command.
+- **`sms-relay.mjs`** — `POST /sms-otp` (bearer `SMS_RELAY_TOKEN`, Cloud Run env var) lets the SMSCodesShare Android app on Yaakov's phone write the Hapoalim OTP SMS to `otp_cache/hapoalim` (`{code, createdAt, source:'sms'}`, same shape as `/otp`). Only Hapoalim sender ids; code is extracted server-side. `POST /sms-heartbeat` stores `sms_relay_devices/{deviceId}.lastSeen`. `/smstoken` Telegram command DMs the token to the group creator only.
 - **`hapoalim-session.mjs`** — dead code (session saving doesn't work in Cloud Run). Safe to delete.
 - **`logger.mjs`** — structured JSON logging (`logger.info`/`logger.error`, stdout) plus `logger.logScrapeRun()` which writes a per-run summary (profiles, totals, errors) to Firestore for later review.
 

@@ -12,6 +12,7 @@ import { renderStatusImage } from './status-image.mjs';
 import { getAllBucketsStatus } from './budget.mjs';
 import { buildBudgetMessage, buildBudgetKeyboard } from './budget-ui.mjs';
 import { updateBucketAmount } from './budget.mjs';
+import { requireRelayToken, handleSmsOtp, handleSmsHeartbeat, handleSmsTokenCommand } from './sms-relay.mjs';
 
 // Memo (bank beneficiary/reference detail) only exists once a transaction settles, and is
 // what tells apart standing orders/transfers sharing a generic description (e.g. "הוראת-קבע").
@@ -83,6 +84,10 @@ app.post('/scrape-hapoalim', (req, res) => {
     .catch(e => console.error('[pipeline] unhandled error:', e));
 });
 
+// Phone -> Firestore relay for the Hapoalim OTP SMS (SMSCodesShare app, bearer token SMS_RELAY_TOKEN)
+app.post('/sms-otp', requireRelayToken, handleSmsOtp);
+app.post('/sms-heartbeat', requireRelayToken, handleSmsHeartbeat);
+
 if (WEBHOOK_URL) {
   app.post('/webhook', (req, res) => {
     getBot().processUpdate(req.body);
@@ -104,6 +109,9 @@ getBot().onText(/\/otp\s+(\d+)/, async (msg, match) => {
     console.error('[otp] error:', e.message);
   }
 });
+
+// /smstoken command — DMs the SMS relay token to the group creator only
+getBot().onText(/^\/smstoken(@\w+)?\s*$/, msg => handleSmsTokenCommand(getBot(), TELEGRAM_CHAT_ID, msg));
 
 // /hapoalim command — trigger Hapoalim scrape manually (user must be ready to respond to OTP)
 getBot().onText(/\/hapoalim/, async (msg) => {
