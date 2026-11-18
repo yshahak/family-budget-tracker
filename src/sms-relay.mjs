@@ -1,18 +1,33 @@
 import crypto from 'node:crypto';
 import { getDb } from './firestore.mjs';
 
-// Relay of the Bank Hapoalim OTP SMS from Yaakov's phone (SMSCodesShare Android app) straight into
-// Firestore otp_cache/hapoalim — the same doc /otp writes and hapoalim-otp.mjs polls.
+// Relay of the Bank Hapoalim OTP SMS straight into Firestore otp_cache/hapoalim — the same doc /otp
+// writes and hapoalim-otp.mjs polls. Sources: the SMSCodesShare Android app on Yaakov's phone
+// (source 'sms') and the MessagesOtpRelay Chrome extension reading Google Messages for Web ('web').
 
 const HAPOALIM_SENDER = /hapoalim|poalim|הפועלים/i;
+const HAPOALIM_DOMAIN = /bankhapoalim\.co\.il/i;
+const SOURCES = new Set(['sms', 'web']);
 
 export function isHapoalimSender(sender) {
   return typeof sender === 'string' && HAPOALIM_SENDER.test(sender);
 }
 
-// Returns the OTP digits from the SMS text, or null. Prefers a standalone 6-digit run, then any 4-8 digit run.
+// Accept when the sender looks like Hapoalim, or the text carries the bank's WebOTP domain
+// (Messages for Web may show a contact name instead of the BHapoalim sender id).
+export function isHapoalimMessage(sender, text) {
+  return isHapoalimSender(sender) || (typeof text === 'string' && HAPOALIM_DOMAIN.test(text));
+}
+
+// Returns the OTP digits from the SMS text, or null.
+// Order: WebOTP suffix "@domain #12345", then "קוד האימות הוא: 12345", then a standalone 6-digit run,
+// then any standalone 4-8 digit run.
 export function extractOtp(text) {
   if (typeof text !== 'string') return null;
+  const webOtp = text.match(/@[\w.-]+\s+#(\d{4,8})(?!\d)/) ?? text.match(/#(\d{4,8})(?!\d)/);
+  if (webOtp) return webOtp[1];
+  const heb = text.match(/קוד\s*(?:ה)?אימות\s*(?:הוא)?\s*[:：]?\s*(\d{4,8})(?!\d)/);
+  if (heb) return heb[1];
   const runs = text.match(/(?<![\d.,])\d{4,8}(?![\d])/g) ?? [];
   return runs.find(r => r.length === 6) ?? runs[0] ?? null;
 }
@@ -37,17 +52,18 @@ export function requireRelayToken(req, res, next) {
   next();
 }
 
-// POST /sms-otp  { sender, text }  (or { sender, code })
+// POST /sms-otp  { sender, text, source? }  (or { sender, code })   source: 'sms' (default) | 'web'
 export async function handleSmsOtp(req, res) {
-  const { sender, text, code: rawCode } = req.body ?? {};
-  if (!isHapoalimSender(sender)) {
+  const { sender, text, code: rawCode, source: rawSource } = req.body ?? {};
+  const source = SOURCES.has(rawSource) ? rawSource : 'sms';
+  if (!isHapoalimMessage(sender, text)) {
     return res.status(400).json({ ok: false, error: 'sender not accepted' });
   }
   const code = typeof rawCode === 'string' && /^\d{4,8}$/.test(rawCode) ? rawCode : extractOtp(text);
   if (!code) return res.status(400).json({ ok: false, error: 'no code found' });
   try {
-    await getDb().collection('otp_cache').doc('hapoalim').set({ code, createdAt: new Date(), source: 'sms' });
-    console.log('[sms-relay] Hapoalim OTP relayed from phone'); // never log the code or text
+    await getDb().collection('otp_cache').doc('hapoalim').set({ code, createdAt: new Date(), source });
+    console.log(`[sms-relay] Hapoalim OTP relayed (source=${source})`); // never log the code or text
     res.json({ ok: true });
   } catch (e) {
     console.error('[sms-relay] firestore error:', e.message);
