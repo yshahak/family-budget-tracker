@@ -73,7 +73,6 @@ export function startOtpWatcher(browser) {
             { parse_mode: 'HTML' }
           );
 
-          await sendPageSnapshot(page, '📸 דף פועלים בעת בקשת הקוד');
           const otp = await pollForOtp(5 * 60 * 1000);
           if (!otp) {
             console.warn('[hapoalim-otp] OTP timeout — no code received within 5 min');
