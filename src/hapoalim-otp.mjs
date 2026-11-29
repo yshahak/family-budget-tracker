@@ -3,6 +3,20 @@ import { getDb } from './firestore.mjs';
 const DOC = () => getDb().collection('otp_cache').doc('hapoalim');
 const OTP_URL_PATTERN = /\/ng-portals\/auth|\/AUTHENTICATE\/.*OTP|sms|one.?time/i;
 
+// Sends a screenshot + visible page text to Telegram so we can see what Hapoalim actually showed.
+async function sendPageSnapshot(page, caption) {
+  try {
+    const { getBot } = await import('./notifier.mjs');
+    const { TELEGRAM_CHAT_ID } = await import('./config.mjs');
+    const text = await page.evaluate(() => (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 600)).catch(() => '');
+    console.log(`[hapoalim-otp] snapshot (${caption}) url=${page.url()} text="${text}"`);
+    const shot = await page.screenshot({ type: 'png' });
+    await getBot().sendPhoto(TELEGRAM_CHAT_ID, shot, { caption: `${caption}\n${text}`.slice(0, 1000) }, { filename: 'hapoalim.png', contentType: 'image/png' });
+  } catch (e) {
+    console.warn('[hapoalim-otp] snapshot failed:', e.message);
+  }
+}
+
 export async function clearPendingOtp() {
   await DOC().delete();
 }
@@ -59,9 +73,11 @@ export function startOtpWatcher(browser) {
             { parse_mode: 'HTML' }
           );
 
+          await sendPageSnapshot(page, '📸 דף פועלים בעת בקשת הקוד');
           const otp = await pollForOtp(5 * 60 * 1000);
           if (!otp) {
             console.warn('[hapoalim-otp] OTP timeout — no code received within 5 min');
+            await sendPageSnapshot(page, '⏱ פועלים: לא התקבל קוד תוך 5 דקות — כך נראה הדף');
             return;
           }
           if (stopped) return;
