@@ -2,26 +2,23 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## GCP / GitHub accounts — always check first
+## GCP / GitHub accounts — no switching needed
 
-This repo is open source; your GCP project ID, account email, and GitHub username are personal and belong in the gitignored **`PERSONAL.md`** (copy from `PERSONAL.md.example` if it doesn't exist yet), not in this file. Read your account/project from there before running any `gcloud`, Firestore, or Cloud Run command:
+This repo is open source; personal identifiers live in the gitignored **`PERSONAL.md`** and **`.envrc`** (see `PERSONAL.md.example`), not in tracked files. The machine's default accounts are work accounts, so in this repo always use the personal identity **without** switching global state:
+
 ```bash
-gcloud config set account <your account, from PERSONAL.md>
-gcloud config set project <your project, from PERSONAL.md>
+source .envrc    # sets CLOUDSDK_ACTIVE_CONFIG_NAME=personal (gcloud named config), GH_TOKEN for the personal GitHub user
 ```
+
+- gcloud: a named configuration `personal` already exists; `CLOUDSDK_ACTIVE_CONFIG_NAME=personal gcloud ...` for one-offs. Never `gcloud auth login` / `gcloud config set account` on the default config.
+- gh: use `GH_TOKEN` from `.envrc` (the shell profile's `GH_TOKEN` otherwise overrides `gh auth switch`). Remote is an SSH URL for the personal user, so `git push` needs nothing.
+- If `.envrc` is missing, recreate it: personal gcloud config + `GH_TOKEN="$(env -u GH_TOKEN gh auth token --user <github user from PERSONAL.md>)"`.
 
 Local Node scripts (anything using `getDb()`/Firestore) authenticate via `GOOGLE_APPLICATION_CREDENTIALS` in `.env`, pointing at `local-dev-sa-key.json` (gitignored, key for the `budget-bot-local-dev` service account, `roles/datastore.user` only). This avoids `gcloud auth application-default login` silently being logged in as the wrong Google account. If the key file is missing, recreate it:
 ```bash
 gcloud iam service-accounts keys create ./local-dev-sa-key.json \
   --iam-account=budget-bot-local-dev@<your project>.iam.gserviceaccount.com
 ```
-
-Before any `git push`:
-```bash
-gh auth switch --user <your GitHub username, from PERSONAL.md>
-```
-
-The default active account is `yaakov@lightricks.com` (work) which has no access to this project.
 
 ## Runtime Requirement
 
@@ -121,8 +118,7 @@ See `.env.example` for the full list. The most important:
 
 Deploy from inside the `family-budget-tracker/` directory:
 ```bash
-gcloud config set account <your account, from PERSONAL.md>
-gcloud config set project <your project, from PERSONAL.md>
+source .envrc
 gcloud run deploy budget-bot --source . --region=europe-west1 --quiet
 ```
 

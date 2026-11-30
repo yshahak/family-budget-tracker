@@ -6,7 +6,7 @@ import { updateCategory, updateIgnored } from './dedup.mjs';
 import { saveRule } from './categorizer.mjs';
 import { getDb } from './firestore.mjs';
 import { CATEGORIES, CATEGORY_EMOJI } from './categories.mjs';
-import { getMonthlyBudgetInfo } from './budget.mjs';
+import { getMonthlyBudgetInfo, txnMonthOf } from './budget.mjs';
 import { buildSummaryMessage, buildSummaryKeyboard, buildBucketMessage, buildBucketKeyboard, currentMonth, monthLabel } from './status.mjs';
 import { renderStatusImage } from './status-image.mjs';
 import { getAllBucketsStatus } from './budget.mjs';
@@ -274,7 +274,7 @@ getBot().on('callback_query', async (query) => {
       const txn = doc.data();
       txnEditContext.set(txnId, { bucketName, month });
       const { buildText, categoryKeyboard } = await import('./notifier.mjs');
-      const txnMonth = txn.date?.slice(0, 7) ?? null;
+      const txnMonth = txnMonthOf(txn.date);
       const budgetInfo = txn.category && !txn.ignored ? await getMonthlyBudgetInfo(txn.category, txnMonth) : null;
       const text = buildText(txn, txn.accountNumber, txn.owner, txn.category, budgetInfo, txn.ignored ?? false);
       await getBot().editMessageText(text, {
@@ -332,7 +332,7 @@ getBot().on('callback_query', async (query) => {
       await updateIgnored(txnId, newIgnored);
       await getBot().answerCallbackQuery(query.id, { text: newIgnored ? '🚫 מסומן כמתעלם' : '↩️ בוטל' });
       const { updateMessageText } = await import('./notifier.mjs');
-      const txnMonth = txn.date?.slice(0, 7) ?? null;
+      const txnMonth = txnMonthOf(txn.date);
       const budgetInfo = txn.category && !newIgnored ? await getMonthlyBudgetInfo(txn.category, txnMonth) : null;
       const backContext = txnEditContext.get(txnId) ?? null;
       await updateMessageText(
@@ -417,7 +417,7 @@ getBot().on('callback_query', async (query) => {
       ).length;
     }
 
-    const txnMonth = txn.date?.slice(0, 7) ?? null;
+    const txnMonth = txnMonthOf(txn.date);
     const budgetInfo = await getMonthlyBudgetInfo(category, txnMonth);
     const { updateMessageText, categoryKeyboard } = await import('./notifier.mjs');
     const backContext = txnEditContext.get(txnId) ?? null;

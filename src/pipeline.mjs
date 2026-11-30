@@ -2,7 +2,7 @@ import { scrapeAll } from './scraper.mjs';
 import { filterNew, purgeStalePending, saveTxn, updateTelegramMessageId, updateCategoryAuto } from './dedup.mjs';
 import { categorize } from './categorizer.mjs';
 import { sendTransaction } from './notifier.mjs';
-import { getMonthlyBudgetInfo } from './budget.mjs';
+import { getMonthlyBudgetInfo, txnMonthOf } from './budget.mjs';
 import { logger } from './logger.mjs';
 
 export async function runPipeline({ companies, startDate: startDateOverride } = {}) {
@@ -68,7 +68,7 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
         // Save first so spending query includes this transaction
         await saveTxn(txn, accountNumber, owner, category, source, null);
 
-        const txnMonth = txn.date?.slice(0, 7) ?? null;
+        const txnMonth = txnMonthOf(txn.date);
         const budgetInfo = category ? await getMonthlyBudgetInfo(category, txnMonth) : null;
         const messageId = await sendTransaction(txn, accountNumber, owner, txn._id, category, budgetInfo);
 

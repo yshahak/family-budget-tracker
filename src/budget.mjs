@@ -46,12 +46,36 @@ async function bucketsWithAmounts() {
   return BUDGET_BUCKETS.map(b => ({ ...b, amount: overrides[bucketDocId(b.name)] ?? overrides[b.name] ?? b.amount }));
 }
 
-// Returns { start, end } ISO date strings for the given month ('YYYY-MM') or current month
+// Israel-midnight of the 1st of (year, monthIndex0), as a UTC ISO string (DST-aware).
+// Stored txn dates are Israel-midnight written as UTC ISO, so bounds must be too.
+function israelMonthStart(year, m0) {
+  const utcGuess = Date.UTC(year, m0, 1);
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Jerusalem', timeZoneName: 'shortOffset' });
+  const tz = fmt.formatToParts(new Date(utcGuess)).find(p => p.type === 'timeZoneName').value; // GMT+2 / GMT+3
+  const offsetH = Number(tz.replace('GMT', '') || 0);
+  return new Date(utcGuess - offsetH * 3600000).toISOString();
+}
+
+// 'YYYY-MM' of a stored txn date in Israel time (slice(0,7) on the UTC string gives the previous month for the 1st).
+export function txnMonthOf(iso) {
+  const d = new Date(iso);
+  if (!iso || isNaN(d)) return null;
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit' }).formatToParts(d);
+  return `${parts.find(p => p.type === 'year').value}-${parts.find(p => p.type === 'month').value}`;
+}
+
+// Returns { start, end } ISO strings (Israel-midnight bounds) for 'YYYY-MM' or the current Israel month
 function monthBounds(month) {
-  const d = month ? new Date(month + '-02') : new Date();
-  const start = new Date(d.getFullYear(), d.getMonth(), 1).toISOString().slice(0, 10);
-  const end = new Date(d.getFullYear(), d.getMonth() + 1, 1).toISOString().slice(0, 10);
-  return { start, end };
+  let year, m0;
+  if (month) {
+    [year, m0] = month.split('-').map(Number);
+    m0 -= 1;
+  } else {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
+    year = Number(parts.find(p => p.type === 'year').value);
+    m0 = Number(parts.find(p => p.type === 'month').value) - 1;
+  }
+  return { start: israelMonthStart(year, m0), end: israelMonthStart(year, m0 + 1) };
 }
 
 export async function getAllBucketsStatus(month = null) {
