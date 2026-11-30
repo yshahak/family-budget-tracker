@@ -10,4 +10,5 @@ PERSONAL.md
 !docs/*.jpg
 !docs/*.png
 session_data.pkl
-/tmp/.envrc
+/tmp/
+.envrc
