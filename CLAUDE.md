@@ -11,7 +11,7 @@ source .envrc    # sets CLOUDSDK_ACTIVE_CONFIG_NAME=personal (gcloud named confi
 ```
 
 - gcloud: a named configuration `personal` already exists; `CLOUDSDK_ACTIVE_CONFIG_NAME=personal gcloud ...` for one-offs. Never `gcloud auth login` / `gcloud config set account` on the default config.
-- gh: use `GH_TOKEN` from `.envrc` (the shell profile's `GH_TOKEN` otherwise overrides `gh auth switch`). Remote is an SSH URL for the personal user, so `git push` needs nothing.
+- gh: use `GH_TOKEN` from `.envrc` (the shell profile's `GH_TOKEN` otherwise overrides `gh auth switch`). `git push` over SSH uses the work key and fails ("denied to <work user>"); the global `url.insteadOf` also rewrites HTTPS to SSH. Push with the token URL: `source .envrc && git push "https://x-access-token:${GH_TOKEN}@github.com/<github user>/family-budget-tracker.git" main`.
 - If `.envrc` is missing, recreate it: personal gcloud config + `GH_TOKEN="$(env -u GH_TOKEN gh auth token --user <github user from PERSONAL.md>)"`.
 
 Local Node scripts (anything using `getDb()`/Firestore) authenticate via `GOOGLE_APPLICATION_CREDENTIALS` in `.env`, pointing at `local-dev-sa-key.json` (gitignored, key for the `budget-bot-local-dev` service account, `roles/datastore.user` only). This avoids `gcloud auth application-default login` silently being logged in as the wrong Google account. If the key file is missing, recreate it:
