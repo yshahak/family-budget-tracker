@@ -39,7 +39,7 @@ export async function categorize(description, memo) {
   if (genai) {
     try {
       const model = genai.getGenerativeModel({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         tools: [{ googleSearch: {} }],
       });
       const result = await model.generateContent(
