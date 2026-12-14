@@ -1,9 +1,10 @@
 import { scrapeAll } from './scraper.mjs';
 import { filterNew, purgeStalePending, saveTxn, updateTelegramMessageId, updateCategoryAuto } from './dedup.mjs';
 import { categorize } from './categorizer.mjs';
-import { sendTransaction } from './notifier.mjs';
+import { sendTransaction, updateMessageText } from './notifier.mjs';
 import { getMonthlyBudgetInfo, txnMonthOf } from './budget.mjs';
 import { logger } from './logger.mjs';
+import { applyDirectMatches } from './direct-match.mjs';
 
 export async function runPipeline({ companies, startDate: startDateOverride } = {}) {
   const startDate = startDateOverride ?? (() => {
@@ -83,6 +84,20 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
       // Telegram group rate limit: 20 msg/min — stay safe with 3s gap
       await new Promise(r => setTimeout(r, 3000));
     }
+  }
+
+  // Bank "דירקט" lines duplicate the Isracard Direct card's own rows — ignore them once matched. Runs after
+  // every scrape (card rows and bank rows arrive in different runs); never fails the pipeline.
+  try {
+    const { matches, unmatched } = await applyDirectMatches();
+    logger.info('[pipeline] Direct cross-match', { matched: matches.length, unmatched: unmatched.length });
+    for (const { bank } of matches) {
+      if (!bank.telegramMessageId) continue;
+      await updateMessageText(bank.telegramMessageId, bank, bank.accountNumber, bank.owner, bank.id, bank.category, null, true)
+        .catch(e => logger.error('direct-match telegram update failed: ' + e.message));
+    }
+  } catch (err) {
+    logger.error('[pipeline] Direct cross-match failed: ' + err.message, { error: err.message });
   }
 
   logger.info(`[pipeline] Done — ${totalNew} new transactions processed`, {

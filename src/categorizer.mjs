@@ -2,6 +2,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { GEMINI_API_KEY } from './config.mjs';
 import { getDb } from './firestore.mjs';
 import { CATEGORIES } from './categories.mjs';
+import { pickRule, isGenericDescription, isDirectDescription } from './rule-match.mjs';
 
 const genai = GEMINI_API_KEY ? new GoogleGenerativeAI(GEMINI_API_KEY) : null;
 if (!genai) console.warn('[categorizer] GEMINI_API_KEY not set — Gemini categorization disabled, all unknowns will go to manual');
@@ -25,15 +26,18 @@ export function invalidateRulesCache() {
 export async function categorize(description, memo) {
   const searchText = `${description} ${memo ?? ''}`.toLowerCase();
 
+  // 0. Isracard Direct purchases as aggregated by the bank ("דירקט- מצטבר") carry no merchant, so there is
+  // nothing to learn from them. The real merchant/category comes from the Direct card's own rows (see
+  // direct-match.mjs, which ignores the bank line once matched). Keep the neutral bucket until then.
+  if (isDirectDescription(description)) return { category: 'אחר', source: 'direct' };
+
   // 1. Rule match — checks description + memo, so standing orders/transfers sharing a
   // generic description (e.g. "הוראת-קבע") can still be told apart once memo carries
-  // the actual recipient/reference detail.
+  // the actual recipient/reference detail. The longest matching pattern wins, so a specific
+  // rule is never shadowed by a shorter generic one.
   const rules = await getRules();
-  for (const rule of rules) {
-    if (searchText.includes(rule.pattern.toLowerCase())) {
-      return { category: rule.category, source: 'rule' };
-    }
-  }
+  const rule = pickRule(rules, searchText);
+  if (rule) return { category: rule.category, source: 'rule' };
 
   // 2. Gemini + Google Search grounding
   if (genai) {
@@ -52,7 +56,7 @@ export async function categorize(description, memo) {
       const text = result.response.text().trim();
       const matched = CATEGORIES.find(c => text.includes(c));
       if (matched && matched !== 'אחר') {
-        await saveRule(description, matched, 'gemini');
+        if (!isGenericDescription(description)) await saveRule(description, matched, 'gemini');
         return { category: matched, source: 'gemini' };
       }
     } catch (e) {

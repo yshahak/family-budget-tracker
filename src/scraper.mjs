@@ -23,6 +23,13 @@ const HAPOALIM_SKIP_PATTERNS = [
   /חיוב מאשראי/,    // credit card bill payment — already captured via card scrapers
 ];
 
+const ISRACARD_LOGIN_ATTEMPTS = 3;
+const ISRACARD_RETRY_DELAY_MS = 45_000;
+function isTransientIsracardFailure(result) {
+  return result.errorType === 'GENERIC' &&
+    /unknown error during login|status code: 403|Navigation timeout|Target closed|net::ERR/i.test(result.errorMessage ?? '');
+}
+
 function shouldSkip(txn) {
   return HAPOALIM_SKIP_PATTERNS.some(p => p.test(txn.description));
 }
@@ -88,27 +95,40 @@ export async function scrapeAll(startDate, { companies, delayMs = 0 } = {}) {
     try {
       const isHapoalim = profile.company === 'hapoalim';
 
-      // Always provide our own browser so we control launch args (especially --no-sandbox in Cloud Run)
-      const browser = await launchBrowser(profile.name);
+      // Isracard's bot detection (Cloudflare challenge + reCAPTCHA) intermittently rejects an otherwise
+      // valid login with GENERIC "unknown error during login" / 403 / navigation timeout. A fresh browser
+      // a bit later usually gets through, so retry those (never INVALID_PASSWORD / CHANGE_PASSWORD).
+      const maxAttempts = profile.company === 'isracard' ? ISRACARD_LOGIN_ATTEMPTS : 1;
+      let result;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        // Always provide our own browser so we control launch args (especially --no-sandbox in Cloud Run)
+        const browser = await launchBrowser(profile.name);
 
-      const scraper = createScraper({
-        companyId: CompanyTypes[profile.company],
-        startDate,
-        combineInstallments: false,
-        showBrowser: !inCloud,
-        timeoutMs: isHapoalim ? 120000 : 60000,
-        browser,
-        skipCloseBrowser: true,
-        includeRawTransaction: true,
-        preparePage,
-        navigationRetryCount: 3,
-      });
+        const scraper = createScraper({
+          companyId: CompanyTypes[profile.company],
+          startDate,
+          combineInstallments: false,
+          showBrowser: !inCloud,
+          timeoutMs: isHapoalim ? 120000 : 60000,
+          browser,
+          skipCloseBrowser: true,
+          includeRawTransaction: true,
+          preparePage,
+          navigationRetryCount: 3,
+        });
 
-      const otpWatcher = isHapoalim ? startOtpWatcher(browser) : null;
-      const result = await scraper.scrape(profile.credentials);
-      otpWatcher?.stop();
+        const otpWatcher = isHapoalim ? startOtpWatcher(browser) : null;
+        try {
+          result = await scraper.scrape(profile.credentials);
+        } finally {
+          otpWatcher?.stop();
+          await browser.close().catch(() => {});
+        }
 
-      await browser.close();
+        if (result.success || attempt === maxAttempts || !isTransientIsracardFailure(result)) break;
+        console.log('[scraper] ' + profile.name + ' transient login failure (' + result.errorType + ' — ' + result.errorMessage + '), retry ' + (attempt + 1) + '/' + maxAttempts + ' in ' + ISRACARD_RETRY_DELAY_MS / 1000 + 's');
+        await new Promise(r => setTimeout(r, ISRACARD_RETRY_DELAY_MS));
+      }
 
       if (!result.success) {
         const msg = `${profile.name} failed: ${result.errorType} — ${result.errorMessage}`;
