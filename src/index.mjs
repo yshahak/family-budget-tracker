@@ -1,20 +1,19 @@
 import express from 'express';
-import { PORT, WEBHOOK_URL, TELEGRAM_CHAT_ID, DISPLAY_NAME } from './config.mjs';
-import { getBot } from './notifier.mjs';
+import { PORT, WEBHOOK_URL, TELEGRAM_CHAT_ID } from './config.mjs';
+import { getBot, compactTransactionKeyboard, categoryKeyboard, suggestCategoriesForTxn, buildText, updateMessageText } from './notifier.mjs';
 import { runPipeline } from './pipeline.mjs';
 import { updateCategory, updateIgnored } from './dedup.mjs';
 import { saveRule } from './categorizer.mjs';
 import { getDb } from './firestore.mjs';
-import { CATEGORIES, CATEGORY_EMOJI } from './categories.mjs';
-import { getMonthlyBudgetInfo, txnMonthOf } from './budget.mjs';
+import { CATEGORIES } from './categories.mjs';
+import { getMonthlyBudgetInfo, txnMonthOf, getAllBucketsStatus, updateBucketAmount } from './budget.mjs';
 import { buildSummaryMessage, buildSummaryKeyboard, buildBucketMessage, buildBucketKeyboard, currentMonth, monthLabel } from './status.mjs';
 import { renderStatusImage } from './status-image.mjs';
-import { getAllBucketsStatus } from './budget.mjs';
 import { buildBudgetMessage, buildBudgetKeyboard } from './budget-ui.mjs';
-import { updateBucketAmount } from './budget.mjs';
 import { requireRelayToken, handleSmsOtp, handleSmsHeartbeat, handleSmsTokenCommand } from './sms-relay.mjs';
 import { requireReadToken, handleSmsInboxPost, handleSmsInboxGet } from './sms-inbox.mjs';
 import { mountBudgetApi } from './budget-api.mjs';
+import { isAllowedChat, requireSchedulerToken, requireWebhookSecret } from './auth.mjs';
 
 // Memo (bank beneficiary/reference detail) only exists once a transaction settles, and is
 // what tells apart standing orders/transfers sharing a generic description (e.g. "הוראת-קבע").
@@ -22,33 +21,19 @@ function ruleTextFor(txn) {
   return txn.memo ? `${txn.description} ${txn.memo}` : txn.description;
 }
 
+function checkChatAllowed(chatId, label) {
+  if (isAllowedChat(chatId)) return true;
+  console.warn(`[auth] Rejected unauthorized chat ${chatId} on ${label}`);
+  return false;
+}
+
 const app = express();
 app.use(express.json());
 
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
-app.get('/test-browser', async (_req, res) => {
-  const puppeteer = (await import('puppeteer')).default;
-  const execPath = puppeteer.executablePath();
-  console.log('[test-browser] Chrome path:', execPath);
-  try {
-    const browser = await puppeteer.launch({
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-zygote'],
-      timeout: 15000,
-    });
-    const version = await browser.version();
-    await browser.close();
-    console.log('[test-browser] Chrome launched OK, version:', version);
-    res.json({ ok: true, execPath, version });
-  } catch (e) {
-    console.error('[test-browser] Launch failed:', e.message);
-    res.status(500).json({ ok: false, execPath, error: e.message });
-  }
-});
-
-// Cards only (isracard + max) — runs every 2h Sun-Fri
-app.post('/scrape', (req, res) => {
+// Cards only (isracard + max) — runs every 2h Sun-Fri via Cloud Scheduler
+app.post('/scrape', requireSchedulerToken, (req, res) => {
   console.log('[server] /scrape triggered');
   res.json({ ok: true });
   runPipeline({ companies: ['isracard', 'max'] })
@@ -61,7 +46,7 @@ app.post('/scrape', (req, res) => {
 });
 
 // Daily status summary — triggered by Cloud Scheduler once a day
-app.post('/daily-status', async (req, res) => {
+app.post('/daily-status', requireSchedulerToken, async (req, res) => {
   console.log('[server] /daily-status triggered');
   res.json({ ok: true });
   try {
@@ -73,8 +58,8 @@ app.post('/daily-status', async (req, res) => {
   }
 });
 
-// Hapoalim HTTP endpoint (kept for manual curl triggering)
-app.post('/scrape-hapoalim', (req, res) => {
+// Hapoalim HTTP endpoint — triggered by Cloud Scheduler or authenticated manual trigger
+app.post('/scrape-hapoalim', requireSchedulerToken, (req, res) => {
   console.log('[server] /scrape-hapoalim triggered via HTTP');
   res.json({ ok: true });
   runPipeline({ companies: ['hapoalim'] })
@@ -96,18 +81,22 @@ app.get('/sms-inbox', requireReadToken, handleSmsInboxGet);
 mountBudgetApi(app);
 
 if (WEBHOOK_URL) {
-  app.post('/webhook', (req, res) => {
+  app.post('/webhook', requireWebhookSecret, (req, res) => {
     getBot().processUpdate(req.body);
     res.sendStatus(200);
   });
-  getBot().setWebHook(`${WEBHOOK_URL}/webhook`);
-  console.log(`[bot] Webhook set to ${WEBHOOK_URL}/webhook`);
+  const webhookOpts = process.env.TELEGRAM_WEBHOOK_SECRET
+    ? { secret_token: process.env.TELEGRAM_WEBHOOK_SECRET }
+    : {};
+  getBot().setWebHook(`${WEBHOOK_URL}/webhook`, webhookOpts);
+  console.log(`[bot] Webhook set to ${WEBHOOK_URL}/webhook${webhookOpts.secret_token ? ' (with secret_token)' : ''}`);
 } else {
   console.log('[bot] Polling mode (local dev)');
 }
 
 // /otp command — store OTP code for Hapoalim scraper
 getBot().onText(/\/otp\s+(\d+)/, async (msg, match) => {
+  if (!checkChatAllowed(msg.chat?.id, '/otp')) return;
   const code = match[1];
   try {
     await getDb().collection('otp_cache').doc('hapoalim').set({ code, createdAt: new Date() });
@@ -118,10 +107,14 @@ getBot().onText(/\/otp\s+(\d+)/, async (msg, match) => {
 });
 
 // /smstoken command — DMs the SMS relay token to the group creator only
-getBot().onText(/^\/smstoken(@\w+)?\s*$/, msg => handleSmsTokenCommand(getBot(), TELEGRAM_CHAT_ID, msg));
+getBot().onText(/^\/smstoken(@\w+)?\s*$/, msg => {
+  if (!checkChatAllowed(msg.chat?.id, '/smstoken')) return;
+  return handleSmsTokenCommand(getBot(), TELEGRAM_CHAT_ID, msg);
+});
 
 // /hapoalim command — trigger Hapoalim scrape manually (user must be ready to respond to OTP)
 getBot().onText(/\/hapoalim/, async (msg) => {
+  if (!checkChatAllowed(msg.chat?.id, '/hapoalim')) return;
   try {
     await getBot().sendMessage(msg.chat.id,
       '🏦 <b>מתחיל לסרוק פועלים...</b>\nהכן את הטלפון — תכף תגיע בקשת קוד SMS.',
@@ -147,6 +140,7 @@ getBot().onText(/\/hapoalim/, async (msg) => {
 
 // /status command
 getBot().onText(/\/status/, async (msg) => {
+  if (!checkChatAllowed(msg.chat?.id, '/status')) return;
   try {
     const month = currentMonth();
     const text = await buildSummaryMessage(month);
@@ -158,6 +152,7 @@ getBot().onText(/\/status/, async (msg) => {
 
 // /budget command
 getBot().onText(/\/budget/, async (msg) => {
+  if (!checkChatAllowed(msg.chat?.id, '/budget')) return;
   try {
     const text = await buildBudgetMessage();
     await getBot().sendMessage(msg.chat.id, text, {
@@ -177,6 +172,7 @@ const txnEditContext = new Map();
 // Handle text replies (budget amount editing)
 getBot().on('message', async (msg) => {
   if (!msg.reply_to_message || !msg.text) return;
+  if (!checkChatAllowed(msg.chat?.id, 'message')) return;
   const pending = pendingEdits.get(msg.reply_to_message.message_id);
   if (!pending) return;
 
@@ -206,7 +202,10 @@ getBot().on('message', async (msg) => {
 
 // Handle inline keyboard taps
 getBot().on('callback_query', async (query) => {
-  const parts = query.data.split('|');
+  const chatId = query.message?.chat?.id;
+  if (!checkChatAllowed(chatId, `callback:${query.data?.split('|')[0] ?? 'unknown'}`)) return;
+
+  const parts = (query.data ?? '').split('|');
 
   // Budget edit: ask for new amount via ForceReply
   if (parts[0] === 'budget_edit' && parts[1]) {
@@ -214,14 +213,14 @@ getBot().on('callback_query', async (query) => {
     try {
       await getBot().answerCallbackQuery(query.id);
       const sent = await getBot().sendMessage(
-        query.message.chat.id,
+        chatId,
         `✏️ הזן סכום חדש עבור <b>${bucketName}</b> (בשקלים):`,
         {
           parse_mode: 'HTML',
           reply_markup: { force_reply: true, input_field_placeholder: 'לדוגמה: 1500' },
         }
       );
-      pendingEdits.set(sent.message_id, { bucketName, chatId: query.message.chat.id });
+      pendingEdits.set(sent.message_id, { bucketName, chatId });
     } catch (e) {
       console.error('[budget_edit] error:', e.message);
     }
@@ -235,7 +234,7 @@ getBot().on('callback_query', async (query) => {
       const month = parts[1];
       const text = await buildSummaryMessage(month);
       await getBot().editMessageText(text, {
-        chat_id: query.message.chat.id,
+        chat_id: chatId,
         message_id: query.message.message_id,
         parse_mode: 'HTML',
         reply_markup: buildSummaryKeyboard(month),
@@ -254,7 +253,7 @@ getBot().on('callback_query', async (query) => {
       const month = parts[2] || currentMonth();
       const { text, txns } = await buildBucketMessage(bucketName, month);
       await getBot().editMessageText(text, {
-        chat_id: query.message.chat.id,
+        chat_id: chatId,
         message_id: query.message.message_id,
         parse_mode: 'HTML',
         reply_markup: buildBucketKeyboard(bucketName, txns, month),
@@ -276,18 +275,43 @@ getBot().on('callback_query', async (query) => {
       if (!doc.exists) return;
       const txn = doc.data();
       txnEditContext.set(txnId, { bucketName, month });
-      const { buildText, categoryKeyboard } = await import('./notifier.mjs');
       const txnMonth = txnMonthOf(txn.date);
       const budgetInfo = txn.category && !txn.ignored ? await getMonthlyBudgetInfo(txn.category, txnMonth) : null;
       const text = buildText(txn, txn.accountNumber, txn.owner, txn.category, budgetInfo, txn.ignored ?? false);
       await getBot().editMessageText(text, {
-        chat_id: query.message.chat.id,
+        chat_id: chatId,
         message_id: query.message.message_id,
         parse_mode: 'HTML',
         reply_markup: categoryKeyboard(txnId, txn.category, txn.ignored ?? false, { bucketName, month }),
       });
     } catch (e) {
       if (!e.message?.includes('message is not modified')) console.error('[txn_detail] error:', e.message);
+    }
+    return;
+  }
+
+  // Expand full category keyboard on demand from a compact classified transaction message
+  if (parts[0] === 'edit_cat' && parts[1]) {
+    const txnId = parts[1];
+    try {
+      await getBot().answerCallbackQuery(query.id);
+      const doc = await getDb().collection('budget_transactions').doc(txnId).get();
+      if (!doc.exists) return;
+      const txn = doc.data();
+      const backContext = txnEditContext.get(txnId) ?? null;
+      const kb = categoryKeyboard(
+        txnId,
+        txn.category ?? null,
+        txn.ignored ?? false,
+        backContext,
+        !txn.category ? suggestCategoriesForTxn(txn) : null
+      );
+      await getBot().editMessageReplyMarkup(kb, {
+        chat_id: chatId,
+        message_id: query.message.message_id,
+      });
+    } catch (e) {
+      if (!e.message?.includes('message is not modified')) console.error('[edit_cat] error:', e.message);
     }
     return;
   }
@@ -299,7 +323,7 @@ getBot().on('callback_query', async (query) => {
       const month = parts[1] || currentMonth();
       const text = await buildSummaryMessage(month);
       await getBot().editMessageText(text, {
-        chat_id: query.message.chat.id,
+        chat_id: chatId,
         message_id: query.message.message_id,
         parse_mode: 'HTML',
         reply_markup: buildSummaryKeyboard(month),
@@ -310,14 +334,19 @@ getBot().on('callback_query', async (query) => {
     return;
   }
 
-  // Chart: send status image as a document (full resolution)
+  // Chart: send status image inline via sendPhoto
   if (parts[0] === 'status_chart' && parts[1]) {
     try {
       await getBot().answerCallbackQuery(query.id, { text: 'מייצר גרף...' });
       const month = parts[1];
       const buckets = await getAllBucketsStatus(month);
-      const image = await renderStatusImage(buckets, monthLabel(month));
-      await getBot().sendDocument(query.message.chat.id, image, {}, { filename: `budget-${month}.png`, contentType: 'image/png' });
+      const image = await renderStatusImage(buckets, monthLabel(month), { month });
+      await getBot().sendPhoto(
+        chatId,
+        image,
+        { caption: `📊 סטטוס תקציב — ${monthLabel(month)}` },
+        { filename: `budget-${month}.png`, contentType: 'image/png' }
+      );
     } catch (e) {
       console.error('[status_chart] error:', e.message);
     }
@@ -334,7 +363,6 @@ getBot().on('callback_query', async (query) => {
       const newIgnored = !txn.ignored;
       await updateIgnored(txnId, newIgnored);
       await getBot().answerCallbackQuery(query.id, { text: newIgnored ? '🚫 מסומן כמתעלם' : '↩️ בוטל' });
-      const { updateMessageText } = await import('./notifier.mjs');
       const txnMonth = txnMonthOf(txn.date);
       const budgetInfo = txn.category && !newIgnored ? await getMonthlyBudgetInfo(txn.category, txnMonth) : null;
       const backContext = txnEditContext.get(txnId) ?? null;
@@ -375,12 +403,13 @@ getBot().on('callback_query', async (query) => {
       }
       if (count > 0) await batch.commit();
 
+      const backContext = txnEditContext.get(txnId) ?? null;
       await getBot().editMessageReplyMarkup(
-        { inline_keyboard: [] },
-        { chat_id: query.message.chat.id, message_id: query.message.message_id }
+        compactTransactionKeyboard(txnId, false, backContext),
+        { chat_id: chatId, message_id: query.message.message_id }
       );
       await getBot().sendMessage(
-        query.message.chat.id,
+        chatId,
         `✅ עודכנו ${count} עסקאות דומות ל<b>${category}</b>`,
         { parse_mode: 'HTML' }
       );
@@ -422,7 +451,6 @@ getBot().on('callback_query', async (query) => {
 
     const txnMonth = txnMonthOf(txn.date);
     const budgetInfo = await getMonthlyBudgetInfo(category, txnMonth);
-    const { updateMessageText, categoryKeyboard } = await import('./notifier.mjs');
     const backContext = txnEditContext.get(txnId) ?? null;
     await updateMessageText(
       query.message.message_id, txn, txn.accountNumber, txn.owner,
@@ -431,13 +459,13 @@ getBot().on('callback_query', async (query) => {
 
     // If similar transactions exist, append an "apply to all" button via a separate edit
     if (similarCount > 0) {
-      const kb = categoryKeyboard(txnId, category, false, backContext);
+      const kb = compactTransactionKeyboard(txnId, false, backContext);
       kb.inline_keyboard.push([{
         text: `📎 החל ל־${similarCount} עסקאות דומות`,
         callback_data: `apply_similar|${txnId}|${category}`,
       }]);
       await getBot().editMessageReplyMarkup(kb, {
-        chat_id: query.message.chat.id,
+        chat_id: chatId,
         message_id: query.message.message_id,
       });
     }

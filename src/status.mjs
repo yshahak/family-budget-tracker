@@ -1,86 +1,225 @@
-import { getAllBucketsStatus, getMonthlyTransactionsForBucket, BUDGET_BUCKETS } from './budget.mjs';
+import {
+  getAllBucketsStatus,
+  getMonthlyTransactionsForBucket,
+  getLatestScrapeLog,
+  BUDGET_BUCKETS,
+  currentMonth,
+  monthPace,
+} from './budget.mjs';
 import { CATEGORY_EMOJI } from './categories.mjs';
 import { DISPLAY_NAME } from './config.mjs';
-import { formatTxnDate } from './notifier.mjs';
+import { formatTxnDate, formatNumber } from './notifier.mjs';
+import { classifySeverity, getBucketKind } from './severity.mjs';
+
+export { currentMonth };
 
 const MAX_TXN_LINES = 25;
+const TZ = 'Asia/Jerusalem';
 
 function esc(text) {
   return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-function statusDot(pct) {
-  if (pct >= 115) return '🔴';
-  if (pct >= 100) return '🟠';
-  if (pct >= 80)  return '🟡';
-  return '🟢';
-}
-
-function bar(spent, budget) {
-  const pct = Math.round((spent / budget) * 100);
-  const filled = Math.min(Math.round(pct / 10), 10);
-  const square = pct >= 100 ? '🟥' : pct >= 80 ? '🟧' : '🟩';
-  return { barStr: square.repeat(filled) + '⬜'.repeat(10 - filled), pct };
 }
 
 function bucketEmoji(bucket) {
   return CATEGORY_EMOJI[bucket.categories[0]] ?? '📦';
 }
 
-export function currentMonth() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+function fmtIls(n) {
+  return Math.round(n).toLocaleString('he-IL');
 }
 
 export function monthLabel(month) {
   const [y, m] = month.split('-').map(Number);
-  return new Date(y, m - 1, 1).toLocaleString('he-IL', { month: 'long', year: 'numeric' });
+  return new Date(Date.UTC(y, m - 1, 15)).toLocaleString('he-IL', { month: 'long', year: 'numeric', timeZone: TZ });
 }
 
 export function monthShortLabel(month) {
   const [y, m] = month.split('-').map(Number);
-  return new Date(y, m - 1, 1).toLocaleString('he-IL', { month: 'long' });
+  return new Date(Date.UTC(y, m - 1, 15)).toLocaleString('he-IL', { month: 'long', timeZone: TZ });
 }
 
 export function prevMonth(month) {
   const [y, m] = month.split('-').map(Number);
-  const d = new Date(y, m - 2, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const d = new Date(Date.UTC(y, m - 2, 15));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 export function nextMonth(month) {
   const [y, m] = month.split('-').map(Number);
-  const d = new Date(y, m, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const d = new Date(Date.UTC(y, m, 15));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function toTimestampDate(v) {
+  if (!v) return null;
+  if (typeof v.toDate === 'function') return v.toDate();
+  if (v instanceof Date) return v;
+  if (typeof v === 'object' && typeof v._seconds === 'number') return new Date(v._seconds * 1000);
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function formatFreshnessLine(latestLog, now = new Date()) {
+  if (!latestLog) return '⚠️ <i>לא נמצא תיעוד סריקה אחרונה</i>';
+  const ts = toTimestampDate(latestLog.createdAt ?? latestLog.id);
+  if (!ts) return '⚠️ <i>לא נמצא תיעוד סריקה אחרונה</i>';
+
+  const ageMs = Math.max(0, now.getTime() - ts.getTime());
+  const ageMin = Math.round(ageMs / 60000);
+  const ageHours = ageMs / 3600000;
+
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: TZ,
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(ts);
+  const p = t => parts.find(x => x.type === t)?.value ?? '';
+  const stamp = `${p('day')}/${p('month')} ${p('hour')}:${p('minute')}`;
+
+  let rel;
+  if (ageMin < 60) {
+    rel = `לפני ${ageMin} דק׳`;
+  } else if (ageHours < 48) {
+    rel = `לפני ${Math.round(ageHours)} שע׳`;
+  } else {
+    rel = `לפני ${Math.round(ageHours / 24)} ימים`;
+  }
+
+  // Scrapers don't run on Shabbat (Fri 16:00 -> Sun 10:00 is ~42h).
+  const nowParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: TZ,
+    weekday: 'short',
+    hour: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const weekday = nowParts.find(x => x.type === 'weekday')?.value;
+  const hour = Number(nowParts.find(x => x.type === 'hour')?.value ?? 12);
+  const postShabbatWindow = weekday === 'Sat' || (weekday === 'Sun' && hour < 12);
+  const staleThresholdHours = postShabbatWindow ? 44 : 24;
+  const isStale = ageHours > staleThresholdHours;
+
+  const errNote = Array.isArray(latestLog.errors) && latestLog.errors.length > 0
+    ? ` (עם ${latestLog.errors.length} שגיאות)`
+    : '';
+
+  if (isStale) {
+    return `⚠️ <b>נתונים ישנים</b> — סריקה אחרונה: ${stamp} (${rel})${errNote}`;
+  }
+  return `🕒 עודכן: ${stamp} (${rel})${errNote}`;
+}
+
+function formatBucketRow(b) {
+  const sev = classifySeverity({ spent: b.spent, budget: b.amount, kind: b.kind });
+  const pct = Math.round(sev.pct);
+  const remPart = sev.kind === 'savings'
+    ? (sev.over > 0 ? `+₪${fmtIls(sev.over)} מעל היעד` : `נותרו ₪${fmtIls(sev.remaining)}`)
+    : (sev.over > 0 ? `חריגה ₪${fmtIls(sev.over)}` : `נותרו ₪${fmtIls(sev.remaining)}`);
+  const futurePart = b.futureSpent > 0 ? ` (+₪${fmtIls(b.futureSpent)} צפוי)` : '';
+  return `${sev.emoji} <b>${esc(b.name)}</b>  ₪${fmtIls(b.spent)} / ₪${fmtIls(b.amount)} (${pct}%) — ${remPart}${futurePart}`;
+}
+
+function sortBySeverity(items) {
+  return [...items].sort((a, b) => {
+    if (b.sev.rank !== a.sev.rank) return b.sev.rank - a.sev.rank;
+    if (b.sev.over !== a.sev.over) return b.sev.over - a.sev.over;
+    return b.sev.pct - a.sev.pct;
+  });
 }
 
 // ── Summary ──────────────────────────────────────────────────────────────────
 
-export async function buildSummaryMessage(month = null) {
-  const m = month ?? currentMonth();
-  const buckets = await getAllBucketsStatus(m);
+export async function buildSummaryMessage(month = null, { buckets: injectedBuckets, latestLog: injectedLog, now = new Date() } = {}) {
+  const m = month ?? currentMonth(now);
+  const isCurrent = m === currentMonth(now);
+  const [buckets, latestLog] = await Promise.all([
+    injectedBuckets ? Promise.resolve(injectedBuckets) : getAllBucketsStatus(m, { now }),
+    injectedLog !== undefined
+      ? Promise.resolve(injectedLog)
+      : (isCurrent ? getLatestScrapeLog() : Promise.resolve(null)),
+  ]);
 
-  const totalBudget = buckets.reduce((s, b) => s + b.amount, 0);
-  const totalSpent = buckets.reduce((s, b) => s + b.spent, 0);
-  const totalLeft = totalBudget - totalSpent;
-  const totalPct = Math.round((totalSpent / totalBudget) * 100);
-  const { barStr: totalBar } = bar(totalSpent, totalBudget);
-  const sign = totalLeft >= 0 ? '✅' : '🚨';
+  const enriched = buckets.map(b => {
+    const kind = b.kind ?? getBucketKind(b.name);
+    const futureSpent = b.futureSpent ?? 0;
+    const sev = classifySeverity({ spent: b.spent, budget: b.amount, kind });
+    return { ...b, kind, futureSpent, sev };
+  });
+
+  const variable = enriched.filter(b => b.kind === 'variable');
+  const fixed    = enriched.filter(b => b.kind === 'fixed');
+  const savings  = enriched.filter(b => b.kind === 'savings');
+
+  const sumSpent  = arr => arr.reduce((s, b) => s + b.spent, 0);
+  const sumBudget = arr => arr.reduce((s, b) => s + b.amount, 0);
+  const sumFuture = arr => arr.reduce((s, b) => s + b.futureSpent, 0);
+
+  const varSpent  = sumSpent(variable),  varBudget  = sumBudget(variable);
+  const fixSpent  = sumSpent(fixed),     fixBudget  = sumBudget(fixed);
+  const savSpent  = sumSpent(savings),   savBudget  = sumBudget(savings);
+  const totalSpent  = varSpent + fixSpent + savSpent;
+  const totalBudget = varBudget + fixBudget + savBudget;
+  const totalFuture = sumFuture(enriched);
+
+  const pctOf = (s, b) => (b > 0 ? Math.round((s / b) * 100) : 0);
+  const pace = monthPace(m, now);
 
   const lines = [
     `📊 <b>סטטוס תקציב — ${esc(monthLabel(m))}</b>`,
-    ``,
-    `${sign} <b>סה"כ</b>  ₪${Math.round(totalSpent).toLocaleString('he-IL')} / ₪${totalBudget.toLocaleString('he-IL')}  <b>(${totalPct}%)</b>`,
   ];
 
-  for (let i = 0; i < buckets.length; i++) {
-    const b = buckets[i];
-    const { pct } = bar(b.spent, b.amount);
-    const dot = statusDot(pct);
-    const spentFmt = Math.round(b.spent).toLocaleString('he-IL');
-    const budgetFmt = b.amount.toLocaleString('he-IL');
-    lines.push(`${dot} <b>${esc(b.name)}</b>  ₪${spentFmt} / ₪${budgetFmt}  (${pct}%)`);
-    if (i === 4 || i === 9) lines.push('');
+  if (isCurrent) {
+    lines.push(formatFreshnessLine(latestLog, now));
+  }
+
+  lines.push('');
+  lines.push(
+    `📌 <b>משתנות:</b> ₪${fmtIls(varSpent)} / ₪${fmtIls(varBudget)} (${pctOf(varSpent, varBudget)}%)` +
+    (pace.isCurrentMonth ? `  |  קצב חודש: ${pace.pct}% (יום ${pace.day}/${pace.daysInMonth})` : '')
+  );
+  lines.push(`🏠 <b>קבועות:</b> ₪${fmtIls(fixSpent)} / ₪${fmtIls(fixBudget)} (${pctOf(fixSpent, fixBudget)}%)`);
+  if (savings.length > 0) {
+    lines.push(`🔵 <b>חסכונות:</b> ₪${fmtIls(savSpent)} / ₪${fmtIls(savBudget)} (${pctOf(savSpent, savBudget)}%)`);
+  }
+  lines.push(`💰 <b>סה"כ שולם:</b> ₪${fmtIls(totalSpent)} / ₪${fmtIls(totalBudget)} (${pctOf(totalSpent, totalBudget)}%)`);
+  if (totalFuture > 0) {
+    lines.push(`⏳ <b>צפוי בהמשך החודש:</b> ₪${fmtIls(totalFuture)} (עם צפוי: ₪${fmtIls(totalSpent + totalFuture)})`);
+  }
+
+  // Variable section: attention first, healthy folded
+  const varAttention = sortBySeverity(variable.filter(b => b.sev.level !== 'green'));
+  const varHealthy   = variable.filter(b => b.sev.level === 'green');
+
+  lines.push('', '<b>משתנות</b>');
+  for (const b of varAttention) {
+    lines.push(formatBucketRow(b));
+  }
+  if (varHealthy.length > 0) {
+    const compact = varHealthy.map(b => `${esc(b.name)} ${Math.round(b.sev.pct)}%`).join(' · ');
+    lines.push(`🟢 תקינות (${varHealthy.length}): ${compact}`);
+  }
+
+  // Fixed section: any overrun shown in full, healthy folded
+  const fixAttention = sortBySeverity(fixed.filter(b => b.sev.level !== 'green'));
+  const fixHealthy   = fixed.filter(b => b.sev.level === 'green');
+
+  lines.push('', '<b>קבועות</b>');
+  for (const b of fixAttention) {
+    lines.push(formatBucketRow(b));
+  }
+  if (fixHealthy.length > 0) {
+    const compact = fixHealthy.map(b => `${esc(b.name)} ${Math.round(b.sev.pct)}%`).join(' · ');
+    lines.push(`🟢 בתקציב (${fixHealthy.length}): ${compact}`);
+  }
+
+  // Savings section
+  if (savings.length > 0) {
+    lines.push('', '<b>חסכונות</b>');
+    for (const b of savings) {
+      lines.push(formatBucketRow(b));
+    }
   }
 
   return lines.join('\n');
@@ -122,17 +261,21 @@ export async function buildBucketMessage(bucketName, month = null) {
 
   const buckets = await getAllBucketsStatus(m);
   const b = buckets.find(b => b.name === bucketName);
-  const { barStr, pct } = bar(b.spent, b.amount);
-  const spentFmt = Math.round(b.spent).toLocaleString('he-IL');
-  const budgetFmt = b.amount.toLocaleString('he-IL');
+  const sev = classifySeverity({ spent: b.spent, budget: b.amount, kind: b.kind });
+  const pct = Math.round(sev.pct);
+  const remText = sev.kind === 'savings'
+    ? (sev.over > 0 ? `+₪${fmtIls(sev.over)} מעל היעד` : `נותרו ₪${fmtIls(sev.remaining)}`)
+    : (sev.over > 0 ? `חריגה ₪${fmtIls(sev.over)}` : `נותרו ₪${fmtIls(sev.remaining)}`);
 
   const txns = await getMonthlyTransactionsForBucket(bucketName, m);
 
   const lines = [
-    `${bucketEmoji(bucket)} <b>${esc(bucketName)}</b> — ₪${spentFmt} / ₪${budgetFmt} (${pct}%)`,
-    barStr,
-    '',
+    `${sev.emoji} ${bucketEmoji(bucket)} <b>${esc(bucketName)}</b> — ₪${fmtIls(b.spent)} / ₪${fmtIls(b.amount)} (${pct}%) — ${remText}`,
   ];
+  if (b.futureSpent > 0) {
+    lines.push(`⏳ צפוי בהמשך החודש: ₪${fmtIls(b.futureSpent)}`);
+  }
+  lines.push('');
 
   if (txns.length === 0) {
     lines.push('אין עסקאות החודש.');
@@ -140,11 +283,13 @@ export async function buildBucketMessage(bucketName, month = null) {
     const shown = txns.slice(0, MAX_TXN_LINES);
     for (const t of shown) {
       const date = formatTxnDate(t.date);
-      const amount = Math.abs(t.chargedAmount).toFixed(0);
+      const sign = t.chargedAmount > 0 ? '+' : '';
+      const amount = formatNumber(t.chargedAmount);
       const ownerFull = DISPLAY_NAME[t.owner] || t.owner || '';
-      const owner = ownerFull.slice(0, 1) + '׳';
+      const owner = ownerFull ? ownerFull.slice(0, 1) + '׳' : '';
       const inst = t.installments ? ` (${t.installments.number}/${t.installments.total})` : '';
-      lines.push(`${date}  ${esc(t.description.slice(0, 28))}  <b>₪${amount}</b>${inst} ${owner}`);
+      const futureBadge = t.isFuture ? ' ⏳' : '';
+      lines.push(`${date}  ${esc(t.description.slice(0, 28))}  <b>${sign}₪${amount}</b>${inst}${futureBadge} ${owner}`);
     }
     if (txns.length > MAX_TXN_LINES) {
       lines.push(`\n<i>... ועוד ${txns.length - MAX_TXN_LINES} עסקאות</i>`);
@@ -168,10 +313,11 @@ export function buildBucketKeyboard(bucketName, txns = [], month = null) {
 
   for (const t of txns.slice(0, MAX_TXN_LINES)) {
     const date = formatTxnDate(t.date);
-    const amount = Math.abs(t.chargedAmount).toFixed(0);
+    const sign = t.chargedAmount > 0 ? '+' : '';
+    const amount = formatNumber(t.chargedAmount);
     const desc = t.description.slice(0, 22);
     rows.push([{
-      text: `${date}  ${desc}  ₪${amount}`,
+      text: `${date}  ${desc}  ${sign}₪${amount}`,
       callback_data: `txn_detail|${t.id}|${bucketName}|${m}`,
     }]);
   }

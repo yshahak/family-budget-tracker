@@ -169,3 +169,14 @@ to:
 waitForRedirect(this.page, 300000)
 ```
 Then rebuild: `cd israeli-bank-scrapers && npx babel src --out-dir lib --extensions ".ts" --source-maps inline`
+
+## Security, Severity Scale & Compact Notifications (2026-12)
+
+- **Chat allowlist (`src/auth.mjs`):** All Telegram commands (`/status`, `/budget`, `/hapoalim`, `/otp`, `/smstoken`), reply messages, and `callback_query` handlers check `ALLOWED_CHAT_IDS` (defaulting to `TELEGRAM_CHAT_ID`). Unauthorized chats are ignored and logged.
+- **Webhook & Scheduler auth (`src/auth.mjs`):**
+  - `POST /webhook` requires `x-telegram-bot-api-secret-token` matching `TELEGRAM_WEBHOOK_SECRET` (also passed to `setWebHook` on startup).
+  - `POST /scrape`, `POST /scrape-hapoalim`, and `POST /daily-status` require `SCHEDULER_TOKEN` via `Authorization: Bearer <token>` or `x-scheduler-token: <token>` (fail-closed 503 if unset or colliding with another token).
+  - `/test-browser` has been removed.
+- **Shared severity scale (`src/severity.mjs`):** Single `classifySeverity()` used by `status.mjs`, `notifier.mjs`, and `status-image.mjs`, with configurable `fixed` / `variable` / `savings` bucket kinds (`DEFAULT_BUCKET_KINDS`, `local-config.mjs` `BUCKET_KINDS`, or `BUCKET_KINDS_JSON`).
+- **Budget correctness (`src/budget.mjs`):** `currentMonth()` uses `Asia/Jerusalem`; positive refunds reduce category net spend; future-dated transactions within the month are separated into `futureSpent` (`צפוי`).
+- **Compact alerts & `sendPhoto`:** Classified transaction messages show `DD/MM`, `memo`, last 4 account digits, whole-shekel amounts without `.00`, plain-text remaining/overrun, and a single `✏️ שנה קטגוריה` button (`edit_cat`) that expands the full keyboard on demand. Unclassified transactions open the full keyboard immediately with heuristic top suggestions first. Status charts are sent inline via `sendPhoto`.
