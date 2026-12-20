@@ -14,6 +14,7 @@ import { buildBudgetMessage, buildBudgetKeyboard } from './budget-ui.mjs';
 import { updateBucketAmount } from './budget.mjs';
 import { requireRelayToken, handleSmsOtp, handleSmsHeartbeat, handleSmsTokenCommand } from './sms-relay.mjs';
 import { requireReadToken, handleSmsInboxPost, handleSmsInboxGet } from './sms-inbox.mjs';
+import { mountBudgetApi } from './budget-api.mjs';
 
 // Memo (bank beneficiary/reference detail) only exists once a transaction settles, and is
 // what tells apart standing orders/transfers sharing a generic description (e.g. "הוראת-קבע").
@@ -91,6 +92,8 @@ app.post('/sms-heartbeat', requireRelayToken, handleSmsHeartbeat);
 // 1-hour inbox of verification-code SMS: write with SMS_RELAY_TOKEN, read with SMS_READ_TOKEN only
 app.post('/sms-inbox', requireRelayToken, handleSmsInboxPost);
 app.get('/sms-inbox', requireReadToken, handleSmsInboxGet);
+// Read-only budget data API for an external assistant (BUDGET_READ_TOKEN; Bearer or x-api-key)
+mountBudgetApi(app);
 
 if (WEBHOOK_URL) {
   app.post('/webhook', (req, res) => {
