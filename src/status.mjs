@@ -150,6 +150,7 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
 
   const variable = enriched.filter(b => b.kind === 'variable');
   const fixed    = enriched.filter(b => b.kind === 'fixed');
+  const episodic = enriched.filter(b => b.kind === 'episodic');
   const savings  = enriched.filter(b => b.kind === 'savings');
 
   const sumSpent  = arr => arr.reduce((s, b) => s + b.spent, 0);
@@ -159,8 +160,9 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
   const varSpent  = sumSpent(variable),  varBudget  = sumBudget(variable);
   const fixSpent  = sumSpent(fixed),     fixBudget  = sumBudget(fixed);
   const savSpent  = sumSpent(savings),   savBudget  = sumBudget(savings);
-  const totalSpent  = varSpent + fixSpent + savSpent;
-  const totalBudget = varBudget + fixBudget + savBudget;
+  const epiSpent  = sumSpent(episodic),  epiBudget  = sumBudget(episodic);
+  const totalSpent  = varSpent + fixSpent + epiSpent + savSpent;
+  const totalBudget = varBudget + fixBudget + epiBudget + savBudget;
   const totalFuture = sumFuture(enriched);
 
   const pctOf = (s, b) => (b > 0 ? Math.round((s / b) * 100) : 0);
@@ -180,6 +182,9 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
     (pace.isCurrentMonth ? `  |  קצב חודש: ${pace.pct}% (יום ${pace.day}/${pace.daysInMonth})` : '')
   );
   lines.push(`🏠 <b>קבועות:</b> ₪${fmtIls(fixSpent)} / ₪${fmtIls(fixBudget)} (${pctOf(fixSpent, fixBudget)}%)`);
+  if (episodic.length > 0) {
+    lines.push(`🧳 <b>תקופתיות:</b> ₪${fmtIls(epiSpent)} / ₪${fmtIls(epiBudget)} (${pctOf(epiSpent, epiBudget)}%)`);
+  }
   if (savings.length > 0) {
     lines.push(`🔵 <b>חסכונות:</b> ₪${fmtIls(savSpent)} / ₪${fmtIls(savBudget)} (${pctOf(savSpent, savBudget)}%)`);
   }
@@ -212,6 +217,20 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
   if (fixHealthy.length > 0) {
     const compact = fixHealthy.map(b => `${esc(b.name)} ${Math.round(b.sev.pct)}%`).join(' · ');
     lines.push(`🟢 בתקציב (${fixHealthy.length}): ${compact}`);
+  }
+
+  // Episodic section: attention first, healthy folded (no 85% mid-month warning)
+  if (episodic.length > 0) {
+    const epiAttention = sortBySeverity(episodic.filter(b => b.sev.level !== 'green'));
+    const epiHealthy   = episodic.filter(b => b.sev.level === 'green');
+    lines.push('', '<b>תקופתיות</b>');
+    for (const b of epiAttention) {
+      lines.push(formatBucketRow(b));
+    }
+    if (epiHealthy.length > 0) {
+      const compact = epiHealthy.map(b => `${esc(b.name)} ${Math.round(b.sev.pct)}%`).join(' · ');
+      lines.push(`🟢 בתקציב (${epiHealthy.length}): ${compact}`);
+    }
   }
 
   // Savings section
@@ -289,7 +308,10 @@ export async function buildBucketMessage(bucketName, month = null) {
       const owner = ownerFull ? ownerFull.slice(0, 1) + '׳' : '';
       const inst = t.installments ? ` (${t.installments.number}/${t.installments.total})` : '';
       const futureBadge = t.isFuture ? ' ⏳' : '';
-      lines.push(`${date}  ${esc(t.description.slice(0, 28))}  <b>${sign}₪${amount}</b>${inst}${futureBadge} ${owner}`);
+      const splitBadge = t.isSplit
+        ? ` <i>(פיצול${t.splitLabel ? ': ' + esc(t.splitLabel) : ''} מתוך ₪${formatNumber(Math.abs(t.originalChargedAmount))})</i>`
+        : '';
+      lines.push(`${date}  ${esc(t.description.slice(0, 28))}  <b>${sign}₪${amount}</b>${inst}${futureBadge} ${owner}${splitBadge}`);
     }
     if (txns.length > MAX_TXN_LINES) {
       lines.push(`\n<i>... ועוד ${txns.length - MAX_TXN_LINES} עסקאות</i>`);
@@ -316,8 +338,9 @@ export function buildBucketKeyboard(bucketName, txns = [], month = null) {
     const sign = t.chargedAmount > 0 ? '+' : '';
     const amount = formatNumber(t.chargedAmount);
     const desc = t.description.slice(0, 22);
+    const splitTag = t.isSplit ? ` (פיצול${t.splitLabel ? ': ' + t.splitLabel.slice(0, 14) : ''})` : '';
     rows.push([{
-      text: `${date}  ${desc}  ${sign}₪${amount}`,
+      text: `${date}  ${desc}  ${sign}₪${amount}${splitTag}`,
       callback_data: `txn_detail|${t.id}|${bucketName}|${m}`,
     }]);
   }

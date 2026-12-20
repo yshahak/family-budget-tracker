@@ -64,6 +64,7 @@ export function buildHtml(buckets, label, { month = null, now = new Date() } = {
 
   const variable = sortBySeverity(enriched.filter(b => b.kind === 'variable'));
   const fixed    = sortBySeverity(enriched.filter(b => b.kind === 'fixed'));
+  const episodic = sortBySeverity(enriched.filter(b => b.kind === 'episodic'));
   const savings  = enriched.filter(b => b.kind === 'savings');
 
   const sumSpent  = arr => arr.reduce((s, b) => s + b.spent, 0);
@@ -73,6 +74,7 @@ export function buildHtml(buckets, label, { month = null, now = new Date() } = {
   const varSpent = sumSpent(variable), varBudget = sumBudget(variable);
   const fixSpent = sumSpent(fixed),    fixBudget = sumBudget(fixed);
   const savSpent = sumSpent(savings),  savBudget = sumBudget(savings);
+  const epiSpent = sumSpent(episodic), epiBudget = sumBudget(episodic);
   const pctOf = (s, b) => (b > 0 ? Math.round((s / b) * 100) : 0);
 
   const pace = month ? monthPace(month, now) : null;
@@ -88,13 +90,17 @@ export function buildHtml(buckets, label, { month = null, now = new Date() } = {
     sections.push(`<div class="sec-hdr">קבועות — ₪${fmt(fixSpent)} / ₪${fmt(fixBudget)} (${pctOf(fixSpent, fixBudget)}%)</div>`);
     sections.push(fixed.map(b => renderRow(b, null)).join(''));
   }
+  if (episodic.length) {
+    sections.push(`<div class="sec-hdr">תקופתיות — ₪${fmt(epiSpent)} / ₪${fmt(epiBudget)} (${pctOf(epiSpent, epiBudget)}%)</div>`);
+    sections.push(episodic.map(b => renderRow(b, null)).join(''));
+  }
   if (savings.length) {
     sections.push(`<div class="sec-hdr">חסכונות — ₪${fmt(savSpent)} / ₪${fmt(savBudget)} (${pctOf(savSpent, savBudget)}%)</div>`);
     sections.push(savings.map(b => renderRow(b, null)).join(''));
   }
 
-  const totalSpent  = varSpent + fixSpent + savSpent;
-  const totalBudget = varBudget + fixBudget + savBudget;
+  const totalSpent  = varSpent + fixSpent + epiSpent + savSpent;
+  const totalBudget = varBudget + fixBudget + epiBudget + savBudget;
   const totalPct    = pctOf(totalSpent, totalBudget);
   const totalSev    = classifySeverity({ spent: varSpent, budget: varBudget, kind: 'variable' });
   const futureBanner = totalFuture > 0
@@ -180,6 +186,7 @@ body {
   <div class="summary-strip">
     <div class="sum-box"><div class="sum-title">משתנות</div><div class="sum-val" style="color:${totalSev.barColor}">${pctOf(varSpent, varBudget)}%</div><div>₪${fmt(varSpent)} / ₪${fmt(varBudget)}</div></div>
     <div class="sum-box"><div class="sum-title">קבועות</div><div class="sum-val">${pctOf(fixSpent, fixBudget)}%</div><div>₪${fmt(fixSpent)} / ₪${fmt(fixBudget)}</div></div>
+    <div class="sum-box"><div class="sum-title">תקופתיות</div><div class="sum-val">${pctOf(epiSpent, epiBudget)}%</div><div>₪${fmt(epiSpent)} / ₪${fmt(epiBudget)}</div></div>
     <div class="sum-box"><div class="sum-title">חסכונות</div><div class="sum-val">${pctOf(savSpent, savBudget)}%</div><div>₪${fmt(savSpent)} / ₪${fmt(savBudget)}</div></div>
     <div class="sum-box"><div class="sum-title">סה"כ שולם</div><div class="sum-val">${totalPct}%</div><div>₪${fmt(totalSpent)} / ₪${fmt(totalBudget)}</div></div>
   </div>

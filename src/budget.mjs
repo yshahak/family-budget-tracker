@@ -1,5 +1,6 @@
 import { getDb } from './firestore.mjs';
 import { getBucketKind } from './severity.mjs';
+import { txnAllocations } from './splits.mjs';
 let LOCAL_BUCKETS = null;
 try { ({ BUDGET_BUCKETS: LOCAL_BUCKETS } = await import('./local-config.mjs')); } catch {}
 
@@ -144,13 +145,19 @@ export function aggregateBucketSpend(txns, buckets, { now = new Date() } = {}) {
   const futureByCat = {};
 
   for (const t of txns) {
-    if (!t || !t.category || t.ignored || IGNORED_CATEGORIES.has(t.category)) continue;
+    if (!t || t.ignored || IGNORED_CATEGORIES.has(t.category)) continue;
     if (typeof t.chargedAmount !== 'number' || Number.isNaN(t.chargedAmount)) continue;
-    const spendDelta = -t.chargedAmount; // negative chargedAmount = expense (+), positive = refund (-)
-    if (isFutureTransaction(t.date, now)) {
-      futureByCat[t.category] = (futureByCat[t.category] || 0) + spendDelta;
-    } else {
-      paidByCat[t.category] = (paidByCat[t.category] || 0) + spendDelta;
+    // Valid splits allocate the charge across split categories; otherwise the txn's own category.
+    const allocations = txnAllocations(t);
+    const future = isFutureTransaction(t.date, now);
+    for (const a of allocations) {
+      if (!a.category) continue;
+      const spendDelta = -a.chargedAmount; // negative chargedAmount = expense (+), positive = refund (-)
+      if (future) {
+        futureByCat[a.category] = (futureByCat[a.category] || 0) + spendDelta;
+      } else {
+        paidByCat[a.category] = (paidByCat[a.category] || 0) + spendDelta;
+      }
     }
   }
 
@@ -197,16 +204,48 @@ export async function getMonthlyTransactionsForBucket(bucketName, month = null, 
     .orderBy('date', 'desc')
     .get();
 
-  return snap.docs
+  const txns = snap.docs
     .map(d => ({ id: d.id, ...d.data() }))
     .filter(t =>
-      bucket.categories.includes(t.category) &&
       typeof t.chargedAmount === 'number' &&
       t.chargedAmount !== 0 &&
       !t.ignored &&
       !IGNORED_CATEGORIES.has(t.category)
-    )
-    .map(t => ({ ...t, isFuture: isFutureTransaction(t.date, now) }));
+    );
+  return bucketTransactionViews(txns, bucket, { now });
+}
+
+/**
+ * Pure: rows of a bucket's drill-down list.
+ * - Unsplit transactions in the bucket's categories are returned as-is.
+ * - A transaction with valid splits contributes one row per split whose category is in the bucket,
+ *   with `chargedAmount` = the signed split amount, `isSplit: true`, `splitLabel`, and
+ *   `originalChargedAmount` = the full transaction amount. Splits never count toward the parent category.
+ */
+export function bucketTransactionViews(txns, bucket, { now = new Date() } = {}) {
+  const rows = [];
+  for (const t of txns) {
+    const allocations = txnAllocations(t);
+    const isSplit = allocations.some(a => a.split);
+    const isFuture = isFutureTransaction(t.date, now);
+    if (!isSplit) {
+      if (bucket.categories.includes(t.category)) rows.push({ ...t, isFuture });
+      continue;
+    }
+    for (const a of allocations) {
+      if (!bucket.categories.includes(a.category)) continue;
+      rows.push({
+        ...t,
+        chargedAmount: a.chargedAmount,
+        originalChargedAmount: t.chargedAmount,
+        isSplit: true,
+        splitCategory: a.category,
+        splitLabel: typeof a.split.label === 'string' ? a.split.label : null,
+        isFuture,
+      });
+    }
+  }
+  return rows;
 }
 
 export async function getMonthlyBudgetInfo(category, month = null, { now = new Date() } = {}) {

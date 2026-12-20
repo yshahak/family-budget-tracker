@@ -6,6 +6,7 @@ export const DEFAULT_BUCKET_KINDS = {
   'חסכונות': 'savings',
 
   // Fixed — green while within budget even at 94%-99%
+  'חשבונות': 'fixed',
   'הלוואות': 'fixed',
   'חינוך': 'fixed',
   'חוגים': 'fixed',
@@ -16,12 +17,13 @@ export const DEFAULT_BUCKET_KINDS = {
   'אוכל': 'variable',
   'מסעדות': 'variable',
   'תחבורה': 'variable',
-  'שונות': 'variable',
   'פייבוקס/ביט': 'variable',
-  'חשבונות': 'variable',
-  'ביגוד': 'variable',
   'בריאות': 'variable',
-  'חופשות': 'variable',
+
+  // Episodic — periodic/occasional spending; no yellow at 85% mid-month, severity only on material overrun
+  'שונות': 'episodic',
+  'ביגוד': 'episodic',
+  'חופשות': 'episodic',
 };
 
 function parseEnvBucketKinds(env = process.env) {
@@ -42,7 +44,7 @@ export function getBucketKind(bucketName, { overrides = null, env = process.env 
     LOCAL_BUCKET_KINDS?.[bucketName] ??
     DEFAULT_BUCKET_KINDS[bucketName] ??
     'variable';
-  return kind === 'fixed' || kind === 'savings' || kind === 'variable' ? kind : 'variable';
+  return ['fixed', 'savings', 'variable', 'episodic'].includes(kind) ? kind : 'variable';
 }
 
 export const SEVERITY_META = {
@@ -61,6 +63,7 @@ export const SEVERITY_META = {
  * - red:     (overPct >= 20 && over >= 300) || over >= 1000
  * - orange:  (overPct > 5 && over > 100) || over > 500
  * - yellow:  over > 0 (any smaller overrun) || (kind === 'variable' && pct >= 85)
+ * - episodic: like fixed within budget (green even at 90%-99%); same overrun thresholds otherwise
  * - green:   everything else (including fixed categories at 94%-99% within budget)
  */
 export function classifySeverity({ spent = 0, budget = 0, kind = 'variable' } = {}) {

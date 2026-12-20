@@ -20,10 +20,10 @@ describe('classifySeverity — spec examples (Dec 2026)', () => {
     assert.equal(res.emoji, '🔵');
   });
 
-  test('חשבונות 99%, remaining ₪31 -> yellow', () => {
+  test('חשבונות 99%, remaining ₪31 (fixed) -> green', () => {
     const res = classifySeverity({ spent: 3069, budget: 3100, kind: getBucketKind('חשבונות') });
-    assert.equal(res.level, 'yellow');
-    assert.equal(res.emoji, '🟡');
+    assert.equal(res.level, 'green');
+    assert.equal(res.emoji, '🟢');
   });
 
   test('הלוואות 94% (fixed) -> green', () => {

@@ -1,6 +1,7 @@
 import { getDb } from './firestore.mjs';
 import { tokenMatches } from './sms-relay.mjs';
 import { txnMonthOf } from './budget.mjs';
+import { txnMatchesCategory } from './splits.mjs';
 
 // Read-only JSON API over the ShahakBudget Firestore data, for an external assistant (Muse) that
 // can't use a GCP service-account key. Protected by its own token, BUDGET_READ_TOKEN, which must be
@@ -120,7 +121,8 @@ export function filterTransactions(docs, f) {
     .filter(t => inRange(t))
     .filter(t => f.includeIgnored || !isIgnored(t))
     .filter(t => !f.account || String(t.accountNumber ?? '') === f.account)
-    .filter(t => !f.category || t.category === f.category)
+    // category matches the transaction's own category or any category in its valid splits
+    .filter(t => !f.category || txnMatchesCategory(t, f.category))
     .sort((a, b) => (toDate(b.date)?.getTime() ?? 0) - (toDate(a.date)?.getTime() ?? 0));
 }
 
