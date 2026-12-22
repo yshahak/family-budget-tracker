@@ -13,6 +13,7 @@ import { buildBudgetMessage, buildBudgetKeyboard } from './budget-ui.mjs';
 import { requireRelayToken, handleSmsOtp, handleSmsHeartbeat, handleSmsTokenCommand } from './sms-relay.mjs';
 import { requireReadToken, handleSmsInboxPost, handleSmsInboxGet } from './sms-inbox.mjs';
 import { mountBudgetApi } from './budget-api.mjs';
+import { maybeSendCardMinimumAlert } from './accounts.mjs';
 import { isAllowedChat, requireSchedulerToken, requireWebhookSecret } from './auth.mjs';
 
 // Memo (bank beneficiary/reference detail) only exists once a transaction settles, and is
@@ -55,6 +56,14 @@ app.post('/daily-status', requireSchedulerToken, async (req, res) => {
     await getBot().sendMessage(TELEGRAM_CHAT_ID, text, { parse_mode: 'HTML', reply_markup: buildSummaryKeyboard(month) });
   } catch (e) {
     console.error('[daily-status] error:', e.message);
+  }
+  // Once per month, on/after the 25th: alert only if a tracked card is below its monthly minimum.
+  try {
+    await maybeSendCardMinimumAlert({
+      send: t => getBot().sendMessage(TELEGRAM_CHAT_ID, t, { parse_mode: 'HTML' }),
+    });
+  } catch (e) {
+    console.error('[card-minimum-alert] error:', e.message);
   }
 });
 

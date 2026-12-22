@@ -10,6 +10,7 @@ import { CATEGORY_EMOJI } from './categories.mjs';
 import { DISPLAY_NAME } from './config.mjs';
 import { formatTxnDate, formatNumber } from './notifier.mjs';
 import { classifySeverity, getBucketKind } from './severity.mjs';
+import { buildAccountsStatusLines } from './accounts.mjs';
 
 export { currentMonth };
 
@@ -131,7 +132,7 @@ function sortBySeverity(items) {
 
 // ── Summary ──────────────────────────────────────────────────────────────────
 
-export async function buildSummaryMessage(month = null, { buckets: injectedBuckets, latestLog: injectedLog, now = new Date() } = {}) {
+export async function buildSummaryMessage(month = null, { buckets: injectedBuckets, latestLog: injectedLog, now = new Date(), extraLines } = {}) {
   const m = month ?? currentMonth(now);
   const isCurrent = m === currentMonth(now);
   const [buckets, latestLog] = await Promise.all([
@@ -239,6 +240,12 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
     for (const b of savings) {
       lines.push(formatBucketRow(b));
     }
+  }
+
+  // Bank balances + card minimum progress (current month only). Tests inject buckets and skip live reads.
+  if (isCurrent) {
+    const extra = extraLines ?? (injectedBuckets ? [] : await buildAccountsStatusLines({ now }));
+    if (extra.length) lines.push('', ...extra);
   }
 
   return lines.join('\n');

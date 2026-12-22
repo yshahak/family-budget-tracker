@@ -2,6 +2,7 @@ import { getDb } from './firestore.mjs';
 import { tokenMatches } from './sms-relay.mjs';
 import { txnMonthOf } from './budget.mjs';
 import { txnMatchesCategory } from './splits.mjs';
+import { loadBankAccounts, loadMonthTransactions, computeCardMinimums, isBalanceStale } from './accounts.mjs';
 
 // Read-only JSON API over the ShahakBudget Firestore data, for an external assistant (Muse) that
 // can't use a GCP service-account key. Protected by its own token, BUDGET_READ_TOKEN, which must be
@@ -193,6 +194,21 @@ export const handleScrapeLogs = (db = null) => wrap('scrape-logs', async (req, r
   res.json({ ok: true, count: logs.length, logs });
 });
 
+//   GET /api/accounts -> { accounts: bank_accounts docs, cardMinimums: [...] }
+export const handleAccounts = (db = null) => wrap('accounts', async (_req, res) => {
+  const d = db ?? getDb();
+  const now = new Date();
+  const [accounts, txns] = await Promise.all([loadBankAccounts(d), loadMonthTransactions(now, d)]);
+  res.json({
+    ok: true,
+    timezone: TZ,
+    accounts: accounts
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+      .map(a => ({ ...serialize(a), id: a.id, stale: isBalanceStale(a.updatedAt, now) })),
+    cardMinimums: computeCardMinimums(txns, { now }),
+  });
+});
+
 // Mounts the read-only /api routes on an Express app.
 export function mountBudgetApi(app, db = null) {
   const paths = {
@@ -200,6 +216,7 @@ export function mountBudgetApi(app, db = null) {
     '/api/budgets': handleBudgets(db),
     '/api/rules': handleRules(db),
     '/api/scrape-logs': handleScrapeLogs(db),
+    '/api/accounts': handleAccounts(db),
   };
   for (const [p, h] of Object.entries(paths)) {
     app.get(p, requireBudgetReadToken, h);

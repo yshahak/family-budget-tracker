@@ -5,6 +5,7 @@ import { sendTransaction, updateMessageText } from './notifier.mjs';
 import { getMonthlyBudgetInfo, txnMonthOf } from './budget.mjs';
 import { logger } from './logger.mjs';
 import { applyDirectMatches } from './direct-match.mjs';
+import { saveBankBalances } from './accounts.mjs';
 
 export async function runPipeline({ companies, startDate: startDateOverride } = {}) {
   const startDate = startDateOverride ?? (() => {
@@ -15,6 +16,14 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
   logger.info('[pipeline] Start date', { startDate: startDate.toISOString().slice(0, 10) });
 
   const { results: accounts, errors: scrapeErrors } = await scrapeAll(startDate, { companies });
+
+  // Bank balances -> dedicated bank_accounts collection (never budget_transactions). Never fails the pipeline.
+  try {
+    const saved = await saveBankBalances(accounts);
+    if (saved.length) logger.info('[pipeline] Saved bank balances', { accounts: saved.map(b => b.id) });
+  } catch (err) {
+    logger.error('[pipeline] Saving bank balances failed: ' + err.message, { error: err.message });
+  }
   let totalNew = 0;
   let totalFound = 0;
   let totalPendingResolved = 0;
