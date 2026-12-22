@@ -30,6 +30,10 @@ function isTransientIsracardFailure(result) {
     /unknown error during login|status code: 403|Navigation timeout|Target closed|net::ERR/i.test(result.errorMessage ?? '');
 }
 
+function isTransientMizrahiFailure(profile, result) {
+  return profile.company === 'mizrahi' && result.errorType === 'GENERIC' && /All promises were rejected/i.test(result.errorMessage ?? '');
+}
+
 function shouldSkip(txn) {
   return HAPOALIM_SKIP_PATTERNS.some(p => p.test(txn.description));
 }
@@ -98,7 +102,8 @@ export async function scrapeAll(startDate, { companies, delayMs = 0 } = {}) {
       // Isracard's bot detection (Cloudflare challenge + reCAPTCHA) intermittently rejects an otherwise
       // valid login with GENERIC "unknown error during login" / 403 / navigation timeout. A fresh browser
       // a bit later usually gets through, so retry those (never INVALID_PASSWORD / CHANGE_PASSWORD).
-      const maxAttempts = profile.company === 'isracard' ? ISRACARD_LOGIN_ATTEMPTS : 1;
+      // Mizrahi intermittently fails after login with GENERIC "All promises were rejected" (transaction request not seen in time).
+      const maxAttempts = profile.company === 'isracard' ? ISRACARD_LOGIN_ATTEMPTS : profile.company === 'mizrahi' ? 2 : 1;
       let result;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         // Always provide our own browser so we control launch args (especially --no-sandbox in Cloud Run)
@@ -125,7 +130,7 @@ export async function scrapeAll(startDate, { companies, delayMs = 0 } = {}) {
           await browser.close().catch(() => {});
         }
 
-        if (result.success || attempt === maxAttempts || !isTransientIsracardFailure(result)) break;
+        if (result.success || attempt === maxAttempts || !(isTransientIsracardFailure(result) || isTransientMizrahiFailure(profile, result))) break;
         console.log('[scraper] ' + profile.name + ' transient login failure (' + result.errorType + ' — ' + result.errorMessage + '), retry ' + (attempt + 1) + '/' + maxAttempts + ' in ' + ISRACARD_RETRY_DELAY_MS / 1000 + 's');
         await new Promise(r => setTimeout(r, ISRACARD_RETRY_DELAY_MS));
       }
