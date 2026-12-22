@@ -48,6 +48,15 @@ const profiles = [
     company: 'hapoalim',
     credentials: { userCode: process.env.HAPOALIM_USER, password: process.env.HAPOALIM_PASS },
   },
+  // Balance-only: saves the balance to bank_accounts, never writes transactions to budget_transactions
+  // (Mizrahi is a salary pass-through account; its transfers are already seen in Hapoalim).
+  {
+    name: P1 + '-mizrahi',
+    displayName: process.env.OWNER1_DISPLAY || 'Owner 1',
+    company: 'mizrahi',
+    balanceOnly: true,
+    credentials: { username: process.env.MIZRAHI_USER, password: process.env.MIZRAHI_PASS },
+  },
 ];
 export const SCRAPE_PROFILES = profiles.filter(p => Object.values(p.credentials).every(Boolean));
 

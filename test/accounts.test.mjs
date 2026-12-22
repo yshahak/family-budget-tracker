@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import {
-  extractBankBalances, saveBankBalances, formatBankBalancesLine, isBalanceStale,
+  extractBankBalances, saveBankBalances, transactionResults, formatBankBalancesLine, isBalanceStale,
   computeCardMinimums, formatCardMinimumsLine, cardMinimumAlertText, maybeSendCardMinimumAlert, CARD_MINIMUMS,
 } from '../src/accounts.mjs';
 import { mountBudgetApi } from '../src/budget-api.mjs';
@@ -170,5 +170,45 @@ describe('GET /api/accounts', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe('balance-only bank profiles (Mizrahi)', () => {
+  const results = [
+    { owner: 'yaakov', company: 'hapoalim', accountNumber: '0464', balance: 1000, txns: [{ description: 'a' }], balanceOnly: false },
+    { owner: 'yaakov-mizrahi', company: 'mizrahi', accountNumber: '123-5926', balance: 74.69,
+      txns: [{ description: 'transfer' }, { description: 'salary' }], balanceOnly: true },
+  ];
+
+  test('balanceOnly results are excluded from transaction processing', () => {
+    const kept = transactionResults(results);
+    assert.deepEqual(kept.map(r => r.company), ['hapoalim']);
+    assert.deepEqual(transactionResults(undefined), []);
+  });
+
+  test('balanceOnly Mizrahi balance is saved to bank_accounts with the Hapoalim schema, nothing to budget_transactions', async () => {
+    const db = fakeDb({});
+    const saved = await saveBankBalances(results, { db, now: NOW });
+    assert.deepEqual(saved.map(b => b.id).sort(), ['hapoalim_0464', 'mizrahi_123-5926']);
+    const snap = await db.collection('bank_accounts').get();
+    const miz = snap.docs.find(d => d.id === 'mizrahi_123-5926').data();
+    assert.deepEqual(miz, { company: 'mizrahi', owner: 'yaakov-mizrahi', accountNumber: '123-5926', balance: 74.69, updatedAt: NOW });
+    const tx = await db.collection('budget_transactions').get();
+    assert.equal(tx.docs.length, 0);
+    // the pipeline only iterates non-balanceOnly results, so Mizrahi txns never reach dedup/saveTxn
+    assert.equal(transactionResults(results).some(r => r.company === 'mizrahi'), false);
+  });
+
+  test('balance line shows Mizrahi next to Hapoalim', () => {
+    const line = formatBankBalancesLine(extractBankBalances(results, NOW), NOW);
+    assert.match(line, /פועלים/);
+    assert.match(line, /מזרחי/);
+  });
+
+  test('config defines mizrahi as balanceOnly, active only with MIZRAHI_USER and MIZRAHI_PASS', async () => {
+    const src = await import('node:fs').then(fs => fs.readFileSync(new URL('../src/config.mjs', import.meta.url), 'utf8'));
+    assert.match(src, /company: 'mizrahi',[\s\S]*?balanceOnly: true,[\s\S]*?MIZRAHI_USER[\s\S]*?MIZRAHI_PASS/);
+    const pipe = await import('node:fs').then(fs => fs.readFileSync(new URL('../src/pipeline.mjs', import.meta.url), 'utf8'));
+    assert.match(pipe, /of transactionResults\(accounts\)/);
   });
 });

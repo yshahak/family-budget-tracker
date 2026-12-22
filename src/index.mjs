@@ -71,10 +71,23 @@ app.post('/daily-status', requireSchedulerToken, async (req, res) => {
 app.post('/scrape-hapoalim', requireSchedulerToken, (req, res) => {
   console.log('[server] /scrape-hapoalim triggered via HTTP');
   res.json({ ok: true });
-  runPipeline({ companies: ['hapoalim'] })
+  runPipeline({ companies: ['hapoalim', 'mizrahi', 'leumi'] })
     .then(({ errors }) => {
       if (errors.length) {
         getBot().sendMessage(TELEGRAM_CHAT_ID, `❌ <b>סריקת פועלים נכשלה</b>\n${errors.join('\n')}`, { parse_mode: 'HTML' }).catch(() => {});
+      }
+    })
+    .catch(e => console.error('[pipeline] unhandled error:', e));
+});
+
+// Balance-only bank scrape (Mizrahi) - no transactions written, no OTP needed
+app.post('/scrape-banks', requireSchedulerToken, (req, res) => {
+  console.log('[server] /scrape-banks triggered via HTTP');
+  res.json({ ok: true });
+  runPipeline({ companies: ['mizrahi', 'leumi'] })
+    .then(({ errors }) => {
+      if (errors.length) {
+        getBot().sendMessage(TELEGRAM_CHAT_ID, '❌ <b>סריקת יתרות בנקים נכשלה</b>\n' + errors.join('\n'), { parse_mode: 'HTML' }).catch(() => {});
       }
     })
     .catch(e => console.error('[pipeline] unhandled error:', e));

@@ -42,6 +42,11 @@ export function extractBankBalances(results, now = new Date()) {
   return out;
 }
 
+// Results whose profile is balance-only: their balance is saved, their transactions are never processed.
+export function transactionResults(results) {
+  return (results ?? []).filter(r => r.balanceOnly !== true);
+}
+
 export async function saveBankBalances(results, { db = getDb(), now = new Date() } = {}) {
   const balances = extractBankBalances(results, now);
   for (const { id, ...data } of balances) {

@@ -5,7 +5,7 @@ import { sendTransaction, updateMessageText } from './notifier.mjs';
 import { getMonthlyBudgetInfo, txnMonthOf } from './budget.mjs';
 import { logger } from './logger.mjs';
 import { applyDirectMatches } from './direct-match.mjs';
-import { saveBankBalances } from './accounts.mjs';
+import { saveBankBalances, transactionResults } from './accounts.mjs';
 
 export async function runPipeline({ companies, startDate: startDateOverride } = {}) {
   const startDate = startDateOverride ?? (() => {
@@ -30,7 +30,7 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
   const profiles = [];
   const errors = [...scrapeErrors];
 
-  for (const { owner, company, accountNumber, txns } of accounts) {
+  for (const { owner, company, accountNumber, txns } of transactionResults(accounts)) {
     profiles.push(`${owner}/${accountNumber}`);
     totalFound += txns.length;
 
