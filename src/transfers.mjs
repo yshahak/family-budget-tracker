@@ -183,11 +183,13 @@ export function computeTransfersPlan({ accounts, cardTxns, now = new Date(), con
   const upcomingTotal = sumItems(items);
   const transfersIn = mizrahi.transferToHapoalim + leumi.transferToHapoalim;
   const buffer = cfg.buffers.hapoalim;
-  const projectedAvailable = hInfo.balance === null ? null : round2(hInfo.balance + transfersIn - upcomingTotal - buffer);
+  // Shortfalls on Mizrahi/Leumi are topped up from Hapoalim, so reserve them before recommending the money-market fund.
+  const topUpsOut = mizrahi.shortfall + leumi.shortfall;
+  const projectedAvailable = hInfo.balance === null ? null : round2(hInfo.balance + transfersIn - topUpsOut - upcomingTotal - buffer);
   const moneyMarketRecommendation = projectedAvailable !== null && projectedAvailable >= cfg.moneyMarketMin
     ? Math.floor(projectedAvailable / 1000) * 1000 : 0;
   const hapoalim = {
-    ...hInfo, salaryDate: salaries.household, horizon, items, upcomingTotal, transfersIn, buffer,
+    ...hInfo, salaryDate: salaries.household, horizon, items, upcomingTotal, transfersIn, topUpsOut, buffer,
     projectedAvailable, moneyMarketRecommendation,
   };
 
@@ -256,7 +258,7 @@ export function formatTransfersMessage(plan) {
   if (h.missing) lines.push('אין יתרה שמורה — אי אפשר להמליץ');
   else {
     lines.push('צפוי עד המשכורות: ' + ils(h.upcomingTotal) + ' — ' + itemsText(h.items));
-    lines.push('העברות צפויות פנימה: ' + ils(h.transfersIn) + ' · כרית: ' + ils(h.buffer) + ' · פנוי צפוי: ' + ils(h.projectedAvailable));
+    lines.push((h.topUpsOut > 0 ? 'כיסוי חוסרים במזרחי/לאומי: ' + ils(h.topUpsOut) + ' · ' : '') + 'העברות צפויות פנימה: ' + ils(h.transfersIn) + ' · כרית: ' + ils(h.buffer) + ' · פנוי צפוי: ' + ils(h.projectedAvailable));
     if (h.moneyMarketRecommendation > 0) lines.push('💰 <b>אפשר להכניס ' + ils(h.moneyMarketRecommendation) + ' לקרן כספית</b>');
     else lines.push('אין כרגע סכום פנוי של ₪5,000 ומעלה לקרן כספית');
     if (h.stale) lines.push('⚠️ יתרת פועלים לא עודכנה מעל 36 שעות');

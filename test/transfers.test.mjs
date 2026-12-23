@@ -128,7 +128,7 @@ describe('mortgage bank switch', () => {
 describe('Hapoalim money-market recommendation', () => {
   test('>= 5000 rounds down to nearest 1000; Hapoalim cards exclude 9923/5157/0046', () => {
     const plan = computeTransfersPlan({
-      accounts: accounts(32132.43, 100, 100),
+      accounts: accounts(32132.43, 6300, 4250),
       cardTxns: [
         card('4293', '2027-01-01T22:00:00Z', -843),
         card('6279', '2027-01-09T22:00:00Z', -1600), // after horizon
@@ -147,7 +147,7 @@ describe('Hapoalim money-market recommendation', () => {
   });
 
   test('< 5000 available -> no recommendation', () => {
-    const plan = computeTransfersPlan({ accounts: accounts(15000, 100, 100), cardTxns: [], now: NOW });
+    const plan = computeTransfersPlan({ accounts: accounts(15000, 2300, 1550), cardTxns: [], now: NOW });
     assert.equal(plan.accounts.hapoalim.projectedAvailable, 15000 - 8750 - 5000);
     assert.equal(plan.accounts.hapoalim.moneyMarketRecommendation, 0);
   });
@@ -200,4 +200,17 @@ describe('low-balance alert', () => {
     await assert.rejects(maybeSendLowBalanceAlert({ plan, now: NOW, db, send: async () => { throw new Error('tg'); } }));
     assert.equal((db.store.budget_alerts ?? []).length, 0);
   });
+});
+
+test('Hapoalim projected available reserves shortfall top-ups for Mizrahi/Leumi', () => {
+  const plan = computeTransfersPlan({
+    accounts: accounts(32132.43, 137.5, 644.34),
+    cardTxns: [card('9923', '2027-01-02T22:00:00Z', -4133.23), card('5157', '2027-01-01T22:00:00Z', -2736.82)],
+    now: NOW,
+  });
+  const h = plan.accounts.hapoalim;
+  const topUps = plan.accounts.mizrahi.shortfall + plan.accounts.leumi.shortfall;
+  assert.ok(topUps > 0);
+  assert.equal(h.topUpsOut, topUps);
+  assert.equal(h.projectedAvailable, Math.round((32132.43 - topUps - h.upcomingTotal - 5000) * 100) / 100);
 });
