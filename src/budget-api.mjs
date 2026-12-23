@@ -2,6 +2,7 @@ import { getDb } from './firestore.mjs';
 import { tokenMatches } from './sms-relay.mjs';
 import { txnMonthOf } from './budget.mjs';
 import { txnMatchesCategory } from './splits.mjs';
+import { loadTransfersPlan } from './transfers.mjs';
 import { loadBankAccounts, loadMonthTransactions, computeCardMinimums, isBalanceStale } from './accounts.mjs';
 
 // Read-only JSON API over the ShahakBudget Firestore data, for an external assistant (Muse) that
@@ -209,6 +210,12 @@ export const handleAccounts = (db = null) => wrap('accounts', async (_req, res) 
   });
 });
 
+//   GET /api/transfers -> transfers plan (balances, upcoming charges, recommendations)
+export const handleTransfers = (db = null) => wrap('transfers', async (_req, res) => {
+  const plan = await loadTransfersPlan({ db: db ?? getDb() });
+  res.json({ ok: true, timezone: TZ, ...plan });
+});
+
 // Mounts the read-only /api routes on an Express app.
 export function mountBudgetApi(app, db = null) {
   const paths = {
@@ -217,6 +224,7 @@ export function mountBudgetApi(app, db = null) {
     '/api/rules': handleRules(db),
     '/api/scrape-logs': handleScrapeLogs(db),
     '/api/accounts': handleAccounts(db),
+    '/api/transfers': handleTransfers(db),
   };
   for (const [p, h] of Object.entries(paths)) {
     app.get(p, requireBudgetReadToken, h);

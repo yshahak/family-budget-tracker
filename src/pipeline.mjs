@@ -1,11 +1,13 @@
 import { scrapeAll } from './scraper.mjs';
 import { filterNew, purgeStalePending, saveTxn, updateTelegramMessageId, updateCategoryAuto } from './dedup.mjs';
 import { categorize } from './categorizer.mjs';
-import { sendTransaction, updateMessageText } from './notifier.mjs';
+import { sendTransaction, updateMessageText, getBot } from './notifier.mjs';
 import { getMonthlyBudgetInfo, txnMonthOf } from './budget.mjs';
 import { logger } from './logger.mjs';
 import { applyDirectMatches } from './direct-match.mjs';
 import { saveBankBalances, transactionResults } from './accounts.mjs';
+import { maybeSendLowBalanceAlert } from './transfers.mjs';
+import { TELEGRAM_CHAT_ID } from './config.mjs';
 
 export async function runPipeline({ companies, startDate: startDateOverride } = {}) {
   const startDate = startDateOverride ?? (() => {
@@ -23,6 +25,18 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
     if (saved.length) logger.info('[pipeline] Saved bank balances', { accounts: saved.map(b => b.id) });
   } catch (err) {
     logger.error('[pipeline] Saving bank balances failed: ' + err.message, { error: err.message });
+  }
+  // Low-balance alert for Mizrahi / Leumi after a bank scrape (deduped once per bank per day). Never fails the pipeline.
+  try {
+    const bankScraped = (accounts ?? []).some(r => r.company === 'mizrahi' || r.company === 'leumi' || r.company === 'hapoalim');
+    if (bankScraped) {
+      const alerted = await maybeSendLowBalanceAlert({
+        send: t => getBot().sendMessage(TELEGRAM_CHAT_ID, t, { parse_mode: 'HTML' }),
+      });
+      if (alerted.length) logger.info('[pipeline] Low-balance alert sent', { alerted });
+    }
+  } catch (err) {
+    logger.error('[pipeline] Low-balance alert failed: ' + err.message, { error: err.message });
   }
   let totalNew = 0;
   let totalFound = 0;

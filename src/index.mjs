@@ -14,6 +14,7 @@ import { requireRelayToken, handleSmsOtp, handleSmsHeartbeat, handleSmsTokenComm
 import { requireReadToken, handleSmsInboxPost, handleSmsInboxGet } from './sms-inbox.mjs';
 import { mountBudgetApi } from './budget-api.mjs';
 import { maybeSendCardMinimumAlert } from './accounts.mjs';
+import { loadTransfersPlan, formatTransfersMessage } from './transfers.mjs';
 import { isAllowedChat, requireSchedulerToken, requireWebhookSecret } from './auth.mjs';
 
 // Memo (bank beneficiary/reference detail) only exists once a transaction settles, and is
@@ -169,6 +170,18 @@ getBot().onText(/\/status/, async (msg) => {
     await getBot().sendMessage(msg.chat.id, text, { parse_mode: 'HTML', reply_markup: buildSummaryKeyboard(month) });
   } catch (e) {
     console.error('[status] error:', e.message);
+  }
+});
+
+// /transfers command — recommended transfers between the checking accounts
+getBot().onText(/^\/transfers(@\w+)?\s*$/, async (msg) => {
+  if (!checkChatAllowed(msg.chat?.id, '/transfers')) return;
+  try {
+    const plan = await loadTransfersPlan();
+    await getBot().sendMessage(msg.chat.id, formatTransfersMessage(plan), { parse_mode: 'HTML' });
+  } catch (e) {
+    console.error('[transfers] error:', e.message);
+    await getBot().sendMessage(msg.chat.id, '❌ שגיאה בחישוב ההעברות').catch(() => {});
   }
 });
 
