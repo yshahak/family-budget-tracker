@@ -41,7 +41,10 @@ export const TRANSFERS_CONFIG = {
     ],
   },
   salaryDay: { mizrahi: 1, leumi: 0 }, // 0 = last day of month
-  graceDaysAfterSalary: 3,
+  // The horizon ends the day BEFORE the next salary (salary-day charges are covered by the salary itself).
+  // actionMinTransfer: smallest Mizrahi/Leumi -> Hapoalim transfer worth instructing.
+  actionMinTransfer: 500,
+  pushDedupDays: 7,
 };
 
 // ── Date helpers (Israel calendar dates as 'YYYY-MM-DD') ─────────────────────
@@ -70,6 +73,20 @@ export function nextSalaryDates(now = new Date(), cfg = TRANSFERS_CONFIG) {
   const mizrahi = next(cfg.salaryDay.mizrahi);
   const leumi = next(cfg.salaryDay.leumi);
   return { mizrahi, leumi, household: mizrahi < leumi ? mizrahi : leumi };
+}
+
+// Horizon = day before the next salary date that is strictly after today.
+// Before payday (e.g. 23/12): Mizrahi -> 31/12, Leumi -> 30/12, so 01-03/01 bills/loans are NOT counted.
+// On/after payday (31/12 Leumi, 01/01 Mizrahi): the next salary is next month's, so 01-03 charges are reserved.
+export function salaryHorizon(company, now = new Date(), cfg = TRANSFERS_CONFIG) {
+  const today = keyOf(now);
+  const day = cfg.salaryDay[company];
+  const y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7));
+  const mk = (yy, mm) => yy + '-' + String(mm).padStart(2, '0') + '-' + String(day === 0 ? daysInMonth(yy, mm) : day).padStart(2, '0');
+  let key = mk(y, m);
+  let yy = y, mm = m;
+  while (key <= today) { mm++; if (mm > 12) { mm = 1; yy++; } key = mk(yy, mm); }
+  return addDays(key, -1);
 }
 
 function obligationOccurrences(day, today, horizon) {
@@ -151,7 +168,7 @@ export function computeTransfersPlan({ accounts, cardTxns, now = new Date(), con
   const salaryAcct = company => {
     const info = acctInfo(company);
     const salaryDate = salaries[company];
-    const horizon = addDays(salaryDate, cfg.graceDaysAfterSalary);
+    const horizon = salaryHorizon(company, now, cfg);
     const items = [
       ...upcomingCardCharges(cardTxns, { now, horizon, include: cfg.cards[company] ?? [] }),
       ...fixedItems(cfg.obligations[company], today, horizon),
@@ -164,7 +181,8 @@ export function computeTransfersPlan({ accounts, cardTxns, now = new Date(), con
     if (info.balance !== null) {
       out.net = round2(info.balance - upcomingTotal - buffer);
       if (out.net >= cfg.minTransfer) out.transferToHapoalim = Math.floor(out.net / 100) * 100;
-      if (out.net < 0) out.shortfall = Math.ceil(-out.net);
+      // A real shortfall = upcoming charges before the salary exceed the balance (being below the buffer is not a shortfall).
+      if (upcomingTotal > info.balance) out.shortfall = Math.ceil(upcomingTotal - info.balance);
     }
     return out;
   };
@@ -173,7 +191,9 @@ export function computeTransfersPlan({ accounts, cardTxns, now = new Date(), con
   const leumi = salaryAcct('leumi');
 
   const hInfo = acctInfo('hapoalim');
-  const horizon = addDays(salaries.household, cfg.graceDaysAfterSalary);
+  // Hapoalim follows the household salary cycle: until the day before the next Leumi salary (end of month);
+  // on/after it, until the day before the following one.
+  const horizon = salaryHorizon('leumi', now, cfg);
   const items = [
     ...upcomingCardCharges(cardTxns, { now, horizon, exclude: [...cfg.cards.mizrahi, ...cfg.cards.leumi, ...cfg.debitCards] }),
     ...fixedItems(cfg.obligations.hapoalim, today, horizon),
@@ -214,6 +234,40 @@ export async function loadTransfersPlan({ now = new Date(), db = getDb(), config
   return computeTransfersPlan({ accounts, cardTxns: snap.docs.map(d => d.data()), now, config });
 }
 
+// ── Actions ─────────────────────────────────────────────────────────────────
+
+// Concrete transfer instructions, in execution order. Amounts are as computed (rounded down to 100 / 1000).
+export function transfersActions(plan, cfg = TRANSFERS_CONFIG) {
+  const A = plan.accounts;
+  const actions = [];
+  for (const c of ['mizrahi', 'leumi']) {
+    const a = A[c];
+    if (a.missing) continue;
+    if (a.shortfall > 0) actions.push({ kind: 'shortfall', bank: c, amount: a.shortfall });
+    else if (a.transferToHapoalim >= cfg.actionMinTransfer) actions.push({ kind: 'to_hapoalim', bank: c, amount: a.transferToHapoalim });
+  }
+  const h = A.hapoalim;
+  if (!h.missing && h.moneyMarketRecommendation >= cfg.moneyMarketMin) {
+    actions.push({ kind: 'money_market', bank: 'hapoalim', amount: h.moneyMarketRecommendation, stale: !!h.stale });
+  }
+  return actions;
+}
+
+const LABEL = { hapoalim: 'פועלים', mizrahi: 'מזרחי', leumi: 'לאומי' };
+
+export function actionLine(a) {
+  if (a.kind === 'to_hapoalim') return '• העבר ' + ils(a.amount) + ' מ' + LABEL[a.bank] + ' לפועלים';
+  if (a.kind === 'money_market') return '• העבר ' + ils(a.amount) + ' מפועלים לקרן כספית' + (a.stale ? ' (יתרת פועלים לא עדכנית)' : '');
+  return '• ⚠️ העבר ' + ils(a.amount) + ' מפועלים ל' + LABEL[a.bank] + ' לפני החיוב הקרוב';
+}
+
+// Signature for push dedup: each action rounded to the nearest 500, plus the salary-cycle month.
+export function transfersSignature(actions, plan) {
+  const cycle = (plan.accounts.leumi.horizon ?? plan.today).slice(0, 7);
+  const parts = actions.map(a => a.kind + ':' + a.bank + ':' + Math.round(a.amount / 500) * 500).sort();
+  return cycle + '|' + parts.join(',');
+}
+
 // ── Telegram formatting ─────────────────────────────────────────────────────
 
 const ils = n => (n < 0 ? '-' : '') + '₪' + Math.round(Math.abs(n)).toLocaleString('he-IL');
@@ -229,41 +283,47 @@ function stamp(iso) {
 }
 
 const itemText = i => esc(i.label) + ' ' + dm(i.date) + ' ' + (i.amount < 0 ? '+' : '') + ils(Math.abs(i.amount));
-const itemsText = items => items.length ? items.map(itemText).join(' · ') : 'אין חיובים צפויים';
+const itemsText = items => items.length ? items.map(itemText).join(' · ') : 'אין';
 
-export function formatTransfersMessage(plan) {
+// Action-first: "לביצוע עכשיו" block on top, compact breakdown below.
+// opts.push = true for the automatic push (no "nothing to do" line, push title).
+export function formatTransfersMessage(plan, { push = false } = {}) {
   const A = plan.accounts;
-  const lines = ['💸 <b>המלצת העברות בין חשבונות</b>', ''];
+  const actions = transfersActions(plan);
+  const lines = [];
+  if (push) lines.push('💸 <b>המלצת העברות בין חשבונות</b>', '');
+  lines.push('<b>לביצוע עכשיו:</b>');
+  if (actions.length) for (const a of actions) lines.push(actionLine(a));
+  else if (!push) lines.push('• אין העברות לביצוע כרגע.');
+  lines.push('');
+
   lines.push('🏦 <b>יתרות:</b> ' + ['hapoalim', 'mizrahi', 'leumi'].map(c => {
     const a = A[c];
     if (a.missing) return a.label + ' — אין נתון';
     return a.label + ' ' + ils(a.balance) + ' (' + stamp(a.updatedAt) + (a.stale ? ' ⚠️ ישן' : '') + ')';
   }).join(' · '));
-  lines.push('');
 
   for (const c of ['mizrahi', 'leumi']) {
     const a = A[c];
-    lines.push('<b>' + a.label + '</b> (משכורת הבאה ' + dm(a.salaryDate) + ')');
-    if (a.missing) { lines.push('אין יתרה שמורה — אי אפשר להמליץ'); lines.push(''); continue; }
-    lines.push('צפוי עד המשכורת: ' + ils(a.upcomingTotal) + ' — ' + itemsText(a.items));
-    lines.push('כרית ביטחון: ' + ils(a.buffer) + ' · נטו: ' + ils(a.net));
-    if (a.shortfall > 0) lines.push('⚠️ <b>חוסר של ' + ils(a.shortfall) + '</b> — כדאי להעביר מפועלים ל' + a.label + ' לפני החיוב הקרוב');
-    else if (a.transferToHapoalim > 0) lines.push('➡️ להעביר <b>' + ils(a.transferToHapoalim) + '</b> מ' + a.label + ' לפועלים');
-    else lines.push('✅ אין צורך בהעברה');
-    lines.push('');
+    if (a.missing) { lines.push('<b>' + a.label + '</b>: אין יתרה שמורה'); continue; }
+    let status;
+    if (a.shortfall > 0) status = '⚠️ חסר ' + ils(a.shortfall);
+    else if (a.transferToHapoalim >= TRANSFERS_CONFIG.actionMinTransfer) status = '➡️ ' + ils(a.transferToHapoalim) + ' לפועלים';
+    else status = '✅';
+    lines.push('<b>' + a.label + '</b> (עד ' + dm(a.horizon) + '): צפוי ' + ils(a.upcomingTotal) + ' — ' + itemsText(a.items) +
+      ' · כרית ' + ils(a.buffer) + ' · נטו ' + ils(a.net) + ' ' + status);
   }
 
   const h = A.hapoalim;
-  lines.push('<b>פועלים — קרן כספית</b> (עד המשכורות ' + dm(h.salaryDate) + ')');
-  if (h.missing) lines.push('אין יתרה שמורה — אי אפשר להמליץ');
+  if (h.missing) lines.push('<b>פועלים</b>: אין יתרה שמורה');
   else {
-    lines.push('צפוי עד המשכורות: ' + ils(h.upcomingTotal) + ' — ' + itemsText(h.items));
-    lines.push((h.topUpsOut > 0 ? 'כיסוי חוסרים במזרחי/לאומי: ' + ils(h.topUpsOut) + ' · ' : '') + 'העברות צפויות פנימה: ' + ils(h.transfersIn) + ' · כרית: ' + ils(h.buffer) + ' · פנוי צפוי: ' + ils(h.projectedAvailable));
-    if (h.moneyMarketRecommendation > 0) lines.push('💰 <b>אפשר להכניס ' + ils(h.moneyMarketRecommendation) + ' לקרן כספית</b>');
-    else lines.push('אין כרגע סכום פנוי של ₪5,000 ומעלה לקרן כספית');
+    lines.push('<b>פועלים</b> (עד ' + dm(h.horizon) + '): צפוי ' + ils(h.upcomingTotal) + ' — ' + itemsText(h.items) +
+      (h.transfersIn > 0 ? ' · נכנס מהעברות ' + ils(h.transfersIn) : '') +
+      (h.topUpsOut > 0 ? ' · כיסוי חוסרים ' + ils(h.topUpsOut) : '') +
+      ' · כרית ' + ils(h.buffer) + ' · פנוי ' + ils(h.projectedAvailable) +
+      (h.moneyMarketRecommendation > 0 ? ' · 💰 לקרן כספית ' + ils(h.moneyMarketRecommendation) : ''));
     if (h.stale) lines.push('⚠️ יתרת פועלים לא עודכנה מעל 36 שעות');
   }
-  lines.push('');
 
   if (plan.cardMinimums?.length) {
     lines.push('💳 <b>מינימום כרטיסים:</b> ' + plan.cardMinimums.map(m =>
@@ -274,34 +334,34 @@ export function formatTransfersMessage(plan) {
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-// ── Low-balance alert (deduped per bank per Israel day) ─────────────────────
+// ── Automatic push (deduped by action signature in budget_alerts/transfers_push_state) ──
 
-// Sends at most once per bank per Israel day (budget_alerts/low_balance_<company>_YYYY-MM-DD),
-// only when Mizrahi or Leumi has a real shortfall. Returns the companies alerted.
-export async function maybeSendLowBalanceAlert({ plan = null, now = new Date(), db = getDb(), send } = {}) {
+export const PUSH_STATE_DOC = 'transfers_push_state';
+
+// Pushes the action-first message to Telegram only when there is something to do, and never repeats the same
+// action signature (amounts rounded to 500) within pushDedupDays. Silent when there are no actions.
+export async function maybePushTransfersRecommendation({ plan = null, now = new Date(), db = getDb(), send, cfg = TRANSFERS_CONFIG } = {}) {
   const p = plan ?? await loadTransfersPlan({ now, db });
-  const today = keyOf(now);
-  const sent = [];
-  for (const c of ['mizrahi', 'leumi']) {
-    const a = p.accounts[c];
-    if (!(a.shortfall > 0) || a.missing) continue;
-    const ref = db.collection(ALERTS_COLLECTION).doc('low_balance_' + c + '_' + today);
-    const claimed = await db.runTransaction(async tx => {
-      const snap = await tx.get(ref);
-      if (snap.exists) return false;
-      tx.set(ref, { type: 'low_balance', company: c, day: today, shortfall: a.shortfall, sentAt: now });
-      return true;
-    });
-    if (!claimed) continue;
-    const text = '⚠️ <b>יתרה נמוכה ב' + a.label + '</b>\nיתרה ' + ils(a.balance) + ', צפוי עד המשכורת ' + ils(a.upcomingTotal) +
-      ' + כרית ' + ils(a.buffer) + ' — חסר <b>' + ils(a.shortfall) + '</b>. כדאי להעביר מפועלים לפני החיוב הקרוב.\nפירוט: /transfers';
-    try {
-      await send(text);
-      sent.push(c);
-    } catch (e) {
-      await ref.delete().catch(() => {});
-      throw e;
-    }
+  // Money-market recommendation relies on the Hapoalim balance: ignore it for pushes when that balance is stale.
+  const actions = transfersActions(p, cfg).filter(a => !(a.kind === 'money_market' && a.stale));
+  if (!actions.length) return { pushed: false, reason: 'no_actions', signature: null };
+  const signature = transfersSignature(actions, p);
+  const ref = db.collection(ALERTS_COLLECTION).doc(PUSH_STATE_DOC);
+  const claimed = await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    const prev = snap.exists ? (snap.data ? snap.data() : null) : null;
+    const prevAt = prev?.pushedAt ? toDate(prev.pushedAt) : null;
+    if (prev?.signature === signature && prevAt && now.getTime() - prevAt.getTime() < cfg.pushDedupDays * DAY_MS) return false;
+    tx.set(ref, { type: 'transfers_push', signature, actions, pushedAt: now, day: keyOf(now) });
+    return { prev: prev ?? null };
+  });
+  if (!claimed) return { pushed: false, reason: 'duplicate', signature };
+  try {
+    await send(formatTransfersMessage(p, { push: true }));
+  } catch (e) {
+    if (claimed.prev) await ref.set(claimed.prev).catch(() => {});
+    else await ref.delete().catch(() => {});
+    throw e;
   }
-  return sent;
+  return { pushed: true, reason: 'pushed', signature };
 }

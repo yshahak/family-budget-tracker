@@ -1,95 +1,153 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  computeTransfersPlan, formatTransfersMessage, maybeSendLowBalanceAlert, nextSalaryDates,
+  computeTransfersPlan, formatTransfersMessage, maybePushTransfersRecommendation, nextSalaryDates,
+  salaryHorizon, transfersActions, transfersSignature,
 } from '../src/transfers.mjs';
 
 const NOW = new Date('2026-12-23T12:00:00+02:00');
+const JAN1 = new Date('2027-01-01T09:00:00+02:00');
 const fresh = '2026-12-23T09:00:00Z';
-const accounts = (h, m, l) => [
-  { company: 'hapoalim', accountNumber: '0464', balance: h, updatedAt: fresh },
-  { company: 'mizrahi', accountNumber: '5926', balance: m, updatedAt: fresh },
-  { company: 'leumi', accountNumber: '9173', balance: l, updatedAt: fresh },
+const freshJan = '2027-01-01T06:30:00Z';
+const accounts = (h, m, l, upd = fresh) => [
+  { company: 'hapoalim', accountNumber: '0464', balance: h, updatedAt: upd },
+  { company: 'mizrahi', accountNumber: '5926', balance: m, updatedAt: upd },
+  { company: 'leumi', accountNumber: '9173', balance: l, updatedAt: upd },
 ];
 const card = (accountNumber, processedDate, chargedAmount, extra = {}) => ({
   accountNumber, processedDate, date: '2026-12-10T00:00:00.000Z', chargedAmount, ...extra,
 });
+const JAN_BILLS = [card('9923', '2027-01-02T22:00:00Z', -4133.23), card('5157', '2027-01-01T22:00:00Z', -2736.82)];
 
 function fakeDb(data = {}) {
   const store = data;
   const col = name => (store[name] ??= []);
+  const put = (name, id, v) => { store[name] = col(name).filter(d => d.id !== id); col(name).push({ ...v, id }); };
   return {
     store,
     collection: name => ({
       doc(id) {
-        return { id, _col: name, async delete() { store[name] = col(name).filter(d => d.id !== id); } };
+        return {
+          id, _col: name,
+          async delete() { store[name] = col(name).filter(d => d.id !== id); },
+          async set(v) { put(name, id, v); },
+        };
       },
     }),
     async runTransaction(fn) {
       return fn({
-        async get(ref) { const d = col(ref._col).find(x => x.id === ref.id); return { exists: !!d }; },
-        set(ref, v) { col(ref._col).push({ ...v, id: ref.id }); },
+        async get(ref) {
+          const d = col(ref._col).find(x => x.id === ref.id);
+          return { exists: !!d, data: () => d };
+        },
+        set(ref, v) { put(ref._col, ref.id, v); },
       });
     },
   };
 }
 
-describe('next salary dates', () => {
+describe('next salary dates and horizons', () => {
   test('Mizrahi 1st, Leumi last day of month', () => {
     assert.deepEqual(nextSalaryDates(NOW), { mizrahi: '2027-01-01', leumi: '2026-12-31', household: '2026-12-31' });
+  });
+
+  test('horizon is the day before the next salary strictly after today', () => {
+    assert.equal(salaryHorizon('mizrahi', NOW), '2026-12-31');
+    assert.equal(salaryHorizon('leumi', NOW), '2026-12-30');
+    // on payday the salary of today is not "next": horizon jumps to the day before next month's salary
+    assert.equal(salaryHorizon('leumi', new Date('2026-12-31T09:00:00+02:00')), '2027-01-30');
+    assert.equal(salaryHorizon('mizrahi', JAN1), '2027-01-31');
+    assert.equal(salaryHorizon('leumi', JAN1), '2027-01-30');
   });
 });
 
 describe('salary accounts', () => {
   test('surplus recommends transfer to Hapoalim rounded down to 100', () => {
-    const plan = computeTransfersPlan({
-      accounts: accounts(10000, 9000, 500),
-      cardTxns: [card('9923', '2027-01-02T22:00:00Z', -3000)],
-      now: NOW,
-    });
+    const plan = computeTransfersPlan({ accounts: accounts(10000, 9000, 500), cardTxns: [], now: NOW });
     const m = plan.accounts.mizrahi;
-    // 9000 - (3000 card + 784 loan) - 1500 buffer = 3716 -> 3700
-    assert.equal(m.upcomingTotal, 3784);
-    assert.equal(m.net, 3716);
-    assert.equal(m.transferToHapoalim, 3700);
+    // 9000 - 1500 buffer = 7500 (Jan 1 loan is on/after the 01/01 salary -> not reserved before payday)
+    assert.equal(m.upcomingTotal, 0);
+    assert.equal(m.net, 7500);
+    assert.equal(m.transferToHapoalim, 7500);
     assert.equal(m.shortfall, 0);
   });
 
   test('net below 100 recommends no transfer', () => {
-    const plan = computeTransfersPlan({ accounts: accounts(0, 3784 + 1500 + 50, 0), cardTxns: [card('9923', '2027-01-02T22:00:00Z', -3000)], now: NOW });
+    const plan = computeTransfersPlan({ accounts: accounts(0, 1550, 0), cardTxns: [], now: NOW });
     assert.equal(plan.accounts.mizrahi.net, 50);
     assert.equal(plan.accounts.mizrahi.transferToHapoalim, 0);
   });
 
-  test('shortfall before debit is flagged', () => {
+  test('(a) 23/12 pre-payday: Jan 1-3 bills/loans are not counted, no false shortfall for Mizrahi 138 / Leumi 644', () => {
+    const plan = computeTransfersPlan({ accounts: accounts(7132.43, 137.5, 644.34), cardTxns: JAN_BILLS, now: NOW });
+    const m = plan.accounts.mizrahi, l = plan.accounts.leumi;
+    assert.equal(m.horizon, '2026-12-31');
+    assert.equal(l.horizon, '2026-12-30');
+    assert.equal(m.upcomingTotal, 0);
+    assert.equal(l.upcomingTotal, 0);
+    assert.equal(m.shortfall, 0);
+    assert.equal(l.shortfall, 0);
+    assert.deepEqual(transfersActions(plan), []);
+    const msg = formatTransfersMessage(plan);
+    assert.match(msg, /אין העברות לביצוע כרגע/);
+    assert.doesNotMatch(msg, /⚠️ העבר/);
+  });
+
+  test('balance below the buffer alone is not a shortfall', () => {
+    const plan = computeTransfersPlan({ accounts: accounts(0, 200, 300), cardTxns: [], now: NOW });
+    assert.equal(plan.accounts.mizrahi.shortfall, 0);
+    assert.equal(plan.accounts.leumi.shortfall, 0);
+  });
+
+  test('(b) 01/01 after salaries: Jan 1-3 charges are reserved and exact transfers to Hapoalim are recommended', () => {
     const plan = computeTransfersPlan({
-      accounts: accounts(10000, 137.5, 644.34),
-      cardTxns: [card('9923', '2027-01-02T22:00:00Z', -4133.23), card('5157', '2027-01-01T22:00:00Z', -2736.82)],
+      accounts: accounts(7000, 18000, 14000, freshJan),
+      cardTxns: JAN_BILLS,
+      now: JAN1,
+    });
+    const m = plan.accounts.mizrahi, l = plan.accounts.leumi;
+    assert.equal(m.horizon, '2027-01-31');
+    assert.equal(l.horizon, '2027-01-30');
+    // Mizrahi: 18000 - 4133.23 card - 1500 buffer (01/01 loan is dated today -> assumed already debited) = 12366.77 -> 12300
+    assert.equal(m.upcomingTotal, 4133.23);
+    assert.equal(m.transferToHapoalim, 12300);
+    // Leumi: 14000 - 2736.82 card - 1500 = 9763.18 -> 9700
+    assert.equal(l.upcomingTotal, 2736.82);
+    assert.equal(l.transferToHapoalim, 9700);
+    assert.deepEqual(transfersActions(plan).filter(a => a.kind === 'to_hapoalim').map(a => [a.bank, a.amount]),
+      [['mizrahi', 12300], ['leumi', 9700]]);
+  });
+
+  test('31/12 (Leumi payday): Leumi reserves January charges, Mizrahi (salary 01/01) still does not', () => {
+    const now = new Date('2026-12-31T12:00:00+02:00');
+    const plan = computeTransfersPlan({ accounts: accounts(7000, 138, 14000, '2026-12-31T09:00:00Z'), cardTxns: JAN_BILLS, now });
+    assert.equal(plan.accounts.leumi.upcomingTotal, Math.round((2736.82 + 867 + 1550 - 2400) * 100) / 100);
+    assert.ok(plan.accounts.leumi.items.some(i => i.kind === 'incoming' && i.amount === -2400));
+    assert.equal(plan.accounts.mizrahi.upcomingTotal, 0);
+  });
+
+  test('real pre-payday shortfall: upcoming charge before the salary exceeds the balance', () => {
+    const plan = computeTransfersPlan({
+      accounts: accounts(30000, 100, 20000),
+      cardTxns: [card('9923', '2026-12-28T22:00:00Z', -4000)],
       now: NOW,
     });
-    const m = plan.accounts.mizrahi;
-    assert.equal(m.shortfall, Math.ceil(4133.23 + 784 + 1500 - 137.5));
-    assert.equal(m.transferToHapoalim, 0);
-    const l = plan.accounts.leumi;
-    // Leumi loans 867 + 1550 minus 2400 standing order from Hapoalim
-    assert.equal(l.upcomingTotal, Math.round((2736.82 + 867 + 1550 - 2400) * 100) / 100);
-    assert.ok(l.items.some(i => i.kind === 'incoming' && i.amount === -2400));
-    assert.ok(l.shortfall > 0);
-    const msg = formatTransfersMessage(plan);
-    assert.match(msg, /חוסר של/);
+    assert.equal(plan.accounts.mizrahi.shortfall, 3900);
+    assert.equal(plan.accounts.leumi.shortfall, 0);
+    assert.match(formatTransfersMessage(plan), /⚠️ העבר ₪3,900 מפועלים למזרחי לפני החיוב הקרוב/);
   });
 
   test('ignored rows and already billed rows are not upcoming', () => {
     const plan = computeTransfersPlan({
       accounts: accounts(0, 10000, 0),
       cardTxns: [
-        card('9923', '2027-01-02T22:00:00Z', -100, { ignored: true }),
+        card('9923', '2026-12-28T22:00:00Z', -100, { ignored: true }),
         card('9923', '2026-12-01T22:00:00Z', -5000),
         card('9923', '2027-02-02T22:00:00Z', -5000),
       ],
       now: NOW,
     });
-    assert.equal(plan.accounts.mizrahi.upcomingTotal, 784);
+    assert.equal(plan.accounts.mizrahi.upcomingTotal, 0);
   });
 
   test('missing and stale balances are flagged', () => {
@@ -130,7 +188,7 @@ describe('Hapoalim money-market recommendation', () => {
     const plan = computeTransfersPlan({
       accounts: accounts(32132.43, 6300, 4250),
       cardTxns: [
-        card('4293', '2027-01-01T22:00:00Z', -843),
+        card('4293', '2026-12-28T22:00:00Z', -843),
         card('6279', '2027-01-09T22:00:00Z', -1600), // after horizon
         card('0046', '2026-12-30T22:00:00Z', -250),
         card('9923', '2027-01-02T22:00:00Z', -4000),
@@ -139,29 +197,68 @@ describe('Hapoalim money-market recommendation', () => {
       now: NOW,
     });
     const h = plan.accounts.hapoalim;
-    assert.equal(h.upcomingTotal, 843 + 8750);
-    assert.equal(h.transfersIn, 0);
-    assert.equal(h.projectedAvailable, Math.round((32132.43 - 9593 - 5000) * 100) / 100);
-    assert.equal(h.moneyMarketRecommendation, 17000);
-    assert.match(formatTransfersMessage(plan), /אפשר להכניס ₪17,000 לקרן כספית/);
+    assert.equal(h.upcomingTotal, 843);
+    // transfers in: Mizrahi 6300-1500=4800, Leumi 4250-1500=2750
+    assert.equal(h.transfersIn, 4800 + 2700);
+    assert.equal(h.projectedAvailable, Math.round((32132.43 + 7500 - 843 - 5000) * 100) / 100);
+    assert.equal(h.moneyMarketRecommendation, 33000);
+    assert.match(formatTransfersMessage(plan), /• העבר ₪33,000 מפועלים לקרן כספית/);
   });
 
   test('< 5000 available -> no recommendation', () => {
-    const plan = computeTransfersPlan({ accounts: accounts(15000, 2300, 1550), cardTxns: [], now: NOW });
-    assert.equal(plan.accounts.hapoalim.projectedAvailable, 15000 - 8750 - 5000);
+    const plan = computeTransfersPlan({ accounts: accounts(9000, 1500, 1500), cardTxns: [], now: NOW });
+    assert.equal(plan.accounts.hapoalim.projectedAvailable, 4000);
     assert.equal(plan.accounts.hapoalim.moneyMarketRecommendation, 0);
   });
 
   test('recommended transfers into Hapoalim are added', () => {
     const plan = computeTransfersPlan({ accounts: accounts(10000, 20000, 100), cardTxns: [], now: NOW });
     const m = plan.accounts.mizrahi;
-    assert.equal(m.transferToHapoalim, Math.floor((20000 - 784 - 1500) / 100) * 100);
+    assert.equal(m.transferToHapoalim, 18500);
     assert.equal(plan.accounts.hapoalim.transfersIn, m.transferToHapoalim);
+  });
+
+  test('Hapoalim projected available reserves shortfall top-ups for Mizrahi/Leumi', () => {
+    const plan = computeTransfersPlan({
+      accounts: accounts(32132.43, 100, 644.34),
+      cardTxns: [card('9923', '2026-12-28T22:00:00Z', -4000)],
+      now: NOW,
+    });
+    const h = plan.accounts.hapoalim;
+    const topUps = plan.accounts.mizrahi.shortfall + plan.accounts.leumi.shortfall;
+    assert.equal(topUps, 3900);
+    assert.equal(h.topUpsOut, topUps);
+    assert.equal(h.projectedAvailable, Math.round((32132.43 - topUps - h.upcomingTotal - 5000) * 100) / 100);
   });
 });
 
-describe('card minimums and message', () => {
-  test('plan includes card minimums for 9923 and 5157', () => {
+describe('(c) action-first message layout', () => {
+  test('starts with "לביצוע עכשיו" and one line per action, breakdown after a blank line', () => {
+    const plan = computeTransfersPlan({ accounts: accounts(7000, 18000, 14000, freshJan), cardTxns: JAN_BILLS, now: JAN1 });
+    const msg = formatTransfersMessage(plan);
+    const lines = msg.split('\n');
+    assert.equal(lines[0], '<b>לביצוע עכשיו:</b>');
+    assert.equal(lines[1], '• העבר ₪12,300 ממזרחי לפועלים');
+    assert.equal(lines[2], '• העבר ₪9,700 מלאומי לפועלים');
+    assert.equal(lines[3], '• העבר ₪15,000 מפועלים לקרן כספית');
+    assert.equal(lines[4], '');
+    assert.match(lines[5], /^🏦 <b>יתרות:<\/b>/);
+    assert.match(msg, /מינימום כרטיסים/);
+  });
+
+  test('no actions -> "אין העברות לביצוע כרגע" (manual), push variant omits it', () => {
+    const plan = computeTransfersPlan({ accounts: accounts(6000, 1400, 1400), cardTxns: [], now: NOW });
+    assert.match(formatTransfersMessage(plan), /^<b>לביצוע עכשיו:<\/b>\n• אין העברות לביצוע כרגע\./);
+  });
+
+  test('transfers below 500 are not listed as actions', () => {
+    // Mizrahi net 400 -> transfer 400 < 500
+    const plan = computeTransfersPlan({ accounts: accounts(6000, 1900, 1400), cardTxns: [], now: NOW });
+    assert.equal(plan.accounts.mizrahi.transferToHapoalim, 400);
+    assert.deepEqual(transfersActions(plan), []);
+  });
+
+  test('card minimums for 9923 and 5157 are included', () => {
     const plan = computeTransfersPlan({
       accounts: accounts(1, 1, 1),
       cardTxns: [card('9923', '2027-01-02T22:00:00Z', -2100, { date: '2026-12-05T10:00:00Z', originalCurrency: 'ILS' })],
@@ -173,44 +270,79 @@ describe('card minimums and message', () => {
   });
 });
 
-describe('low-balance alert', () => {
-  test('alerts once per bank per day on shortfall only', async () => {
+describe('(d) automatic push dedup', () => {
+  const post = (m, l, upd = freshJan) => computeTransfersPlan({ accounts: accounts(7000, m, l, upd), cardTxns: JAN_BILLS, now: JAN1 });
+
+  test('pushes on a new action, skips the same signature, pushes when amount grows >= 500 or a bank is added', async () => {
     const db = fakeDb({});
     const sent = [];
-    const plan = computeTransfersPlan({
-      accounts: accounts(30000, 100, 20000),
-      cardTxns: [card('9923', '2027-01-02T22:00:00Z', -4000)],
-      now: NOW,
-    });
-    assert.ok(plan.accounts.mizrahi.shortfall > 0);
-    assert.equal(plan.accounts.leumi.shortfall, 0);
     const send = async t => { sent.push(t); };
-    assert.deepEqual(await maybeSendLowBalanceAlert({ plan, now: NOW, db, send }), ['mizrahi']);
-    assert.deepEqual(await maybeSendLowBalanceAlert({ plan, now: NOW, db, send }), []);
+    const plan = post(18000, 14000);
+    let r = await maybePushTransfersRecommendation({ plan, now: JAN1, db, send });
+    assert.equal(r.pushed, true);
+    assert.equal(db.store.budget_alerts[0].id, 'transfers_push_state');
+    assert.match(sent[0], /לביצוע עכשיו/);
+    assert.match(sent[0], /• העבר ₪12,300 ממזרחי לפועלים/);
+
+    // same day again -> duplicate
+    r = await maybePushTransfersRecommendation({ plan, now: new Date('2027-01-01T12:00:00+02:00'), db, send });
+    assert.equal(r.reason, 'duplicate');
+    // next day, +200 (same 500-rounding bucket) -> still duplicate
+    r = await maybePushTransfersRecommendation({ plan: post(18200, 14000), now: new Date('2027-01-02T09:00:00+02:00'), db, send });
+    assert.equal(r.reason, 'duplicate');
     assert.equal(sent.length, 1);
-    assert.equal(db.store.budget_alerts[0].id, 'low_balance_mizrahi_2026-12-23');
-    // next day -> allowed again
-    const tomorrow = new Date('2026-12-24T12:00:00+02:00');
-    assert.deepEqual(await maybeSendLowBalanceAlert({ plan, now: tomorrow, db, send }), ['mizrahi']);
+
+    // Mizrahi grows by 1000 -> new signature -> push
+    r = await maybePushTransfersRecommendation({ plan: post(19000, 14000), now: new Date('2027-01-02T10:00:00+02:00'), db, send });
+    assert.equal(r.pushed, true);
+    assert.equal(sent.length, 2);
+
+    // after 7 days the same signature may be pushed again
+    r = await maybePushTransfersRecommendation({ plan: post(19000, 14000), now: new Date('2027-01-10T10:00:00+02:00'), db, send });
+    assert.equal(r.pushed, true);
+    assert.equal(sent.length, 3);
   });
 
-  test('failed send releases the dedup doc', async () => {
+  test('adding another bank changes the signature', async () => {
     const db = fakeDb({});
-    const plan = computeTransfersPlan({ accounts: accounts(0, 0, 0), cardTxns: [], now: NOW });
-    await assert.rejects(maybeSendLowBalanceAlert({ plan, now: NOW, db, send: async () => { throw new Error('tg'); } }));
+    const sent = [];
+    const send = async t => { sent.push(t); };
+    await maybePushTransfersRecommendation({ plan: post(18000, 1400), now: JAN1, db, send });
+    const r = await maybePushTransfersRecommendation({ plan: post(18000, 14000), now: JAN1, db, send });
+    assert.equal(r.pushed, true);
+    assert.equal(sent.length, 2);
+  });
+
+  test('silent when there are no actions (e.g. 23/12, or after Yaakov transferred)', async () => {
+    const db = fakeDb({});
+    const sent = [];
+    const plan = computeTransfersPlan({ accounts: accounts(7132.43, 137.5, 644.34), cardTxns: JAN_BILLS, now: NOW });
+    const r = await maybePushTransfersRecommendation({ plan, now: NOW, db, send: async t => { sent.push(t); } });
+    assert.deepEqual([r.pushed, r.reason], [false, 'no_actions']);
+    assert.equal(sent.length, 0);
     assert.equal((db.store.budget_alerts ?? []).length, 0);
   });
-});
 
-test('Hapoalim projected available reserves shortfall top-ups for Mizrahi/Leumi', () => {
-  const plan = computeTransfersPlan({
-    accounts: accounts(32132.43, 137.5, 644.34),
-    cardTxns: [card('9923', '2027-01-02T22:00:00Z', -4133.23), card('5157', '2027-01-01T22:00:00Z', -2736.82)],
-    now: NOW,
+  test('stale Hapoalim balance -> money-market action is not pushed', async () => {
+    const db = fakeDb({});
+    const sent = [];
+    const acc = accounts(40000, 1400, 1400);
+    acc[0].updatedAt = '2026-12-20T00:00:00Z';
+    const plan = computeTransfersPlan({ accounts: acc, cardTxns: [], now: NOW });
+    assert.ok(plan.accounts.hapoalim.moneyMarketRecommendation >= 5000);
+    const r = await maybePushTransfersRecommendation({ plan, now: NOW, db, send: async t => { sent.push(t); } });
+    assert.equal(r.reason, 'no_actions');
+    assert.equal(sent.length, 0);
   });
-  const h = plan.accounts.hapoalim;
-  const topUps = plan.accounts.mizrahi.shortfall + plan.accounts.leumi.shortfall;
-  assert.ok(topUps > 0);
-  assert.equal(h.topUpsOut, topUps);
-  assert.equal(h.projectedAvailable, Math.round((32132.43 - topUps - h.upcomingTotal - 5000) * 100) / 100);
+
+  test('failed send restores the previous state', async () => {
+    const db = fakeDb({});
+    await assert.rejects(maybePushTransfersRecommendation({ plan: post(18000, 14000), now: JAN1, db, send: async () => { throw new Error('tg'); } }));
+    assert.equal((db.store.budget_alerts ?? []).length, 0);
+  });
+
+  test('signature rounds each action to the nearest 500', () => {
+    const p1 = post(18000, 14000), p2 = post(18200, 14000);
+    assert.equal(transfersSignature(transfersActions(p1), p1), transfersSignature(transfersActions(p2), p2));
+  });
 });
