@@ -21,6 +21,8 @@ export const TRANSFERS_CONFIG = {
   buffers: { mizrahi: 1500, leumi: 1500, hapoalim: 5000 },
   moneyMarketMin: 5000,
   staleHours: 36,
+  // Money-market push needs a fresher Hapoalim balance than the generic stale flag (24h, not 36h).
+  moneyMarketPushMaxAgeHours: 24,
   minTransfer: 100,
   // Cards billed to each account. Hapoalim gets every other credit card; 0046 is the Isracard Direct
   // debit card (charged immediately in Hapoalim, already reflected in the balance) and is excluded.
@@ -287,9 +289,9 @@ const itemsText = items => items.length ? items.map(itemText).join(' · ') : 'א
 
 // Action-first: "לביצוע עכשיו" block on top, compact breakdown below.
 // opts.push = true for the automatic push (no "nothing to do" line, push title).
-export function formatTransfersMessage(plan, { push = false } = {}) {
+export function formatTransfersMessage(plan, { push = false, omitMoneyMarket = false } = {}) {
   const A = plan.accounts;
-  const actions = transfersActions(plan);
+  const actions = transfersActions(plan).filter(a => !(omitMoneyMarket && a.kind === 'money_market'));
   const lines = [];
   if (push) lines.push('💸 <b>המלצת העברות בין חשבונות</b>', '');
   lines.push('<b>לביצוע עכשיו:</b>');
@@ -321,7 +323,7 @@ export function formatTransfersMessage(plan, { push = false } = {}) {
       (h.transfersIn > 0 ? ' · נכנס מהעברות ' + ils(h.transfersIn) : '') +
       (h.topUpsOut > 0 ? ' · כיסוי חוסרים ' + ils(h.topUpsOut) : '') +
       ' · כרית ' + ils(h.buffer) + ' · פנוי ' + ils(h.projectedAvailable) +
-      (h.moneyMarketRecommendation > 0 ? ' · 💰 לקרן כספית ' + ils(h.moneyMarketRecommendation) : ''));
+      (h.moneyMarketRecommendation > 0 && !omitMoneyMarket ? ' · 💰 לקרן כספית ' + ils(h.moneyMarketRecommendation) : ''));
     if (h.stale) lines.push('⚠️ יתרת פועלים לא עודכנה מעל 36 שעות');
   }
 
@@ -343,7 +345,11 @@ export const PUSH_STATE_DOC = 'transfers_push_state';
 export async function maybePushTransfersRecommendation({ plan = null, now = new Date(), db = getDb(), send, cfg = TRANSFERS_CONFIG } = {}) {
   const p = plan ?? await loadTransfersPlan({ now, db });
   // Money-market recommendation relies on the Hapoalim balance: ignore it for pushes when that balance is stale.
-  const actions = transfersActions(p, cfg).filter(a => !(a.kind === 'money_market' && a.stale));
+  // The money-market recommendation is pushed only if the Hapoalim balance is at most moneyMarketPushMaxAgeHours old.
+  const h = p.accounts.hapoalim;
+  const hUpd = h.updatedAt ? toDate(h.updatedAt) : null;
+  const mmFresh = !h.missing && !!hUpd && now.getTime() - hUpd.getTime() <= cfg.moneyMarketPushMaxAgeHours * HOUR_MS;
+  const actions = transfersActions(p, cfg).filter(a => !(a.kind === 'money_market' && !mmFresh));
   if (!actions.length) return { pushed: false, reason: 'no_actions', signature: null };
   const signature = transfersSignature(actions, p);
   const ref = db.collection(ALERTS_COLLECTION).doc(PUSH_STATE_DOC);
@@ -357,7 +363,7 @@ export async function maybePushTransfersRecommendation({ plan = null, now = new 
   });
   if (!claimed) return { pushed: false, reason: 'duplicate', signature };
   try {
-    await send(formatTransfersMessage(p, { push: true }));
+    await send(formatTransfersMessage(p, { push: true, omitMoneyMarket: !mmFresh }));
   } catch (e) {
     if (claimed.prev) await ref.set(claimed.prev).catch(() => {});
     else await ref.delete().catch(() => {});

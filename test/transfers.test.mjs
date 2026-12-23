@@ -288,17 +288,17 @@ describe('(d) automatic push dedup', () => {
     r = await maybePushTransfersRecommendation({ plan, now: new Date('2027-01-01T12:00:00+02:00'), db, send });
     assert.equal(r.reason, 'duplicate');
     // next day, +200 (same 500-rounding bucket) -> still duplicate
-    r = await maybePushTransfersRecommendation({ plan: post(18200, 14000), now: new Date('2027-01-02T09:00:00+02:00'), db, send });
+    r = await maybePushTransfersRecommendation({ plan: post(18200, 14000, '2027-01-02T06:30:00Z'), now: new Date('2027-01-02T09:00:00+02:00'), db, send });
     assert.equal(r.reason, 'duplicate');
     assert.equal(sent.length, 1);
 
     // Mizrahi grows by 1000 -> new signature -> push
-    r = await maybePushTransfersRecommendation({ plan: post(19000, 14000), now: new Date('2027-01-02T10:00:00+02:00'), db, send });
+    r = await maybePushTransfersRecommendation({ plan: post(19000, 14000, '2027-01-02T06:30:00Z'), now: new Date('2027-01-02T10:00:00+02:00'), db, send });
     assert.equal(r.pushed, true);
     assert.equal(sent.length, 2);
 
     // after 7 days the same signature may be pushed again
-    r = await maybePushTransfersRecommendation({ plan: post(19000, 14000), now: new Date('2027-01-10T10:00:00+02:00'), db, send });
+    r = await maybePushTransfersRecommendation({ plan: post(19000, 14000, '2027-01-10T06:30:00Z'), now: new Date('2027-01-10T10:00:00+02:00'), db, send });
     assert.equal(r.pushed, true);
     assert.equal(sent.length, 3);
   });
@@ -333,6 +333,27 @@ describe('(d) automatic push dedup', () => {
     const r = await maybePushTransfersRecommendation({ plan, now: NOW, db, send: async t => { sent.push(t); } });
     assert.equal(r.reason, 'no_actions');
     assert.equal(sent.length, 0);
+  });
+
+  test('Hapoalim balance 25h old -> money-market recommendation is not pushed; 23h old -> pushed', async () => {
+    const ageIso = hours => new Date(NOW.getTime() - hours * 3600 * 1000).toISOString();
+    const run = async hours => {
+      const db = fakeDb({});
+      const sent = [];
+      const acc = accounts(40000, 1400, 1400);
+      acc[0].updatedAt = ageIso(hours);
+      const plan = computeTransfersPlan({ accounts: acc, cardTxns: [], now: NOW });
+      assert.ok(plan.accounts.hapoalim.moneyMarketRecommendation >= 5000);
+      const r = await maybePushTransfersRecommendation({ plan, now: NOW, db, send: async t => { sent.push(t); } });
+      return { r, sent };
+    };
+    const old = await run(25);
+    assert.deepEqual([old.r.pushed, old.r.reason], [false, 'no_actions']);
+    assert.equal(old.sent.length, 0);
+    const ok = await run(23);
+    assert.equal(ok.r.pushed, true);
+    assert.equal(ok.sent.length, 1);
+    assert.match(ok.sent[0], /מפועלים לקרן כספית/);
   });
 
   test('failed send restores the previous state', async () => {
