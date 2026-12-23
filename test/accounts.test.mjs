@@ -212,3 +212,43 @@ describe('balance-only bank profiles (Mizrahi)', () => {
     assert.match(pipe, /of transactionResults\(accounts\)/);
   });
 });
+
+describe('balance-only bank profiles (Leumi)', () => {
+  const results = [
+    { owner: 'yaakov', company: 'hapoalim', accountNumber: '0464', balance: 1000, txns: [{ description: 'a' }], balanceOnly: false },
+    { owner: 'yaakov-mizrahi', company: 'mizrahi', accountNumber: '123-5926', balance: 74.69, txns: [], balanceOnly: true },
+    { owner: 'ester-leumi', company: 'leumi', accountNumber: '111-2221_73', balance: 644.34,
+      txns: [{ description: 'salary' }], balanceOnly: true },
+  ];
+
+  test('balanceOnly Leumi is excluded from transaction processing', () => {
+    assert.deepEqual(transactionResults(results).map(r => r.company), ['hapoalim']);
+  });
+
+  test('balanceOnly Leumi balance is saved to bank_accounts, nothing to budget_transactions', async () => {
+    const db = fakeDb({});
+    const saved = await saveBankBalances(results, { db, now: NOW });
+    assert.deepEqual(saved.map(b => b.id).sort(), ['hapoalim_0464', 'leumi_111-2221_73', 'mizrahi_123-5926']);
+    const snap = await db.collection('bank_accounts').get();
+    const leu = snap.docs.find(d => d.id === 'leumi_111-2221_73').data();
+    assert.deepEqual(leu, { company: 'leumi', owner: 'ester-leumi', accountNumber: '111-2221_73', balance: 644.34, updatedAt: NOW });
+    assert.equal((await db.collection('budget_transactions').get()).docs.length, 0);
+  });
+
+  test('balance line shows Hapoalim, Mizrahi and Leumi', () => {
+    const line = formatBankBalancesLine(extractBankBalances(results, NOW), NOW);
+    for (const l of ['פועלים', 'מזרחי', 'לאומי ₪644']) assert.ok(line.includes(l), l);
+    assert.ok(!line.includes('⚠️'));
+  });
+
+  test('config defines leumi as balanceOnly, active only with LEUMI_USER and LEUMI_PASS', async () => {
+    const src = await import('node:fs').then(fs => fs.readFileSync(new URL('../src/config.mjs', import.meta.url), 'utf8'));
+    assert.match(src, /company: 'leumi',[\s\S]*?balanceOnly: true,[\s\S]*?LEUMI_USER[\s\S]*?LEUMI_PASS/);
+  });
+
+  test('/scrape-banks and /scrape-hapoalim include leumi', async () => {
+    const src = await import('node:fs').then(fs => fs.readFileSync(new URL('../src/index.mjs', import.meta.url), 'utf8'));
+    assert.match(src, /companies: \[\s*'mizrahi',\s*'leumi'\s*\]/);
+    assert.match(src, /companies: \[\s*'hapoalim',\s*'mizrahi',\s*'leumi'\s*\]/);
+  });
+});

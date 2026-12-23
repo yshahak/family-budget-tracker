@@ -57,6 +57,14 @@ const profiles = [
     balanceOnly: true,
     credentials: { username: process.env.MIZRAHI_USER, password: process.env.MIZRAHI_PASS },
   },
+  // Balance-only: Esther's Leumi salary account - balance to bank_accounts only, never budget_transactions.
+  {
+    name: P2 + '-leumi',
+    displayName: process.env.OWNER2_DISPLAY || 'Owner 2',
+    company: 'leumi',
+    balanceOnly: true,
+    credentials: { username: process.env.LEUMI_USER, password: process.env.LEUMI_PASS },
+  },
 ];
 export const SCRAPE_PROFILES = profiles.filter(p => Object.values(p.credentials).every(Boolean));
 
