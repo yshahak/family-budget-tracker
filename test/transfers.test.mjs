@@ -329,7 +329,7 @@ describe('(d) automatic push dedup', () => {
     const acc = accounts(40000, 1400, 1400);
     acc[0].updatedAt = '2026-12-20T00:00:00Z';
     const plan = computeTransfersPlan({ accounts: acc, cardTxns: [], now: NOW });
-    assert.ok(plan.accounts.hapoalim.moneyMarketRecommendation >= 5000);
+    assert.equal(plan.accounts.hapoalim.moneyMarketRecommendation, 0);
     const r = await maybePushTransfersRecommendation({ plan, now: NOW, db, send: async t => { sent.push(t); } });
     assert.equal(r.reason, 'no_actions');
     assert.equal(sent.length, 0);
@@ -343,17 +343,65 @@ describe('(d) automatic push dedup', () => {
       const acc = accounts(40000, 1400, 1400);
       acc[0].updatedAt = ageIso(hours);
       const plan = computeTransfersPlan({ accounts: acc, cardTxns: [], now: NOW });
-      assert.ok(plan.accounts.hapoalim.moneyMarketRecommendation >= 5000);
       const r = await maybePushTransfersRecommendation({ plan, now: NOW, db, send: async t => { sent.push(t); } });
-      return { r, sent };
+      return { r, sent, plan };
     };
     const old = await run(25);
+    assert.equal(old.plan.accounts.hapoalim.moneyMarketRecommendation, 0);
+    assert.match(formatTransfersMessage(old.plan), /יתרת פועלים ישנה, לא מחשב המלצת קרן כספית/);
+    assert.doesNotMatch(formatTransfersMessage(old.plan), /מפועלים לקרן כספית/);
     assert.deepEqual([old.r.pushed, old.r.reason], [false, 'no_actions']);
     assert.equal(old.sent.length, 0);
     const ok = await run(23);
+    assert.ok(ok.plan.accounts.hapoalim.moneyMarketRecommendation >= 5000);
+    assert.doesNotMatch(formatTransfersMessage(ok.plan), /יתרת פועלים ישנה/);
     assert.equal(ok.r.pushed, true);
     assert.equal(ok.sent.length, 1);
     assert.match(ok.sent[0], /מפועלים לקרן כספית/);
+  });
+
+  test('fresh balances -> recommendation and push as usual', async () => {
+    const db = fakeDb({});
+    const sent = [];
+    const plan = post(18000, 14000);
+    assert.ok(transfersActions(plan).some(a => a.kind === 'to_hapoalim' && a.bank === 'mizrahi'));
+    const r = await maybePushTransfersRecommendation({ plan, now: JAN1, db, send: async t => { sent.push(t); } });
+    assert.equal(r.pushed, true);
+    assert.match(sent[0], /ממזרחי לפועלים/);
+  });
+
+  test('Mizrahi balance 49h old -> no transfer push; 47h old -> pushes', async () => {
+    const ageIso = hours => new Date(JAN1.getTime() - hours * 3600 * 1000).toISOString();
+    const run = async hours => {
+      const db = fakeDb({});
+      const sent = [];
+      // Hapoalim low so no money-market action; Leumi low so only the Mizrahi transfer is an action.
+      const acc = accounts(1000, 18000, 4300, freshJan);
+      acc[1].updatedAt = ageIso(hours);
+      const plan = computeTransfersPlan({ accounts: acc, cardTxns: JAN_BILLS, now: JAN1 });
+      assert.ok(plan.accounts.mizrahi.transferToHapoalim >= 500);
+      assert.equal(plan.accounts.hapoalim.moneyMarketRecommendation, 0);
+      const r = await maybePushTransfersRecommendation({ plan, now: JAN1, db, send: async t => { sent.push(t); } });
+      return { r, sent, plan };
+    };
+    const old = await run(49);
+    assert.deepEqual([old.r.pushed, old.r.reason], [false, 'no_actions']);
+    assert.equal(old.sent.length, 0);
+    const ok = await run(47);
+    assert.equal(ok.r.pushed, true);
+    assert.match(ok.sent[0], /ממזרחי לפועלים/);
+  });
+
+  test('49h-old Leumi is dropped from a push that still goes out for fresh Mizrahi', async () => {
+    const db = fakeDb({});
+    const sent = [];
+    const acc = accounts(1000, 18000, 14000, freshJan);
+    acc[2].updatedAt = new Date(JAN1.getTime() - 49 * 3600 * 1000).toISOString();
+    const plan = computeTransfersPlan({ accounts: acc, cardTxns: JAN_BILLS, now: JAN1 });
+    const r = await maybePushTransfersRecommendation({ plan, now: JAN1, db, send: async t => { sent.push(t); } });
+    assert.equal(r.pushed, true);
+    assert.match(sent[0], /ממזרחי לפועלים/);
+    assert.doesNotMatch(sent[0], /מלאומי לפועלים/);
   });
 
   test('failed send restores the previous state', async () => {

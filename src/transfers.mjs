@@ -23,6 +23,8 @@ export const TRANSFERS_CONFIG = {
   staleHours: 36,
   // Money-market push needs a fresher Hapoalim balance than the generic stale flag (24h, not 36h).
   moneyMarketPushMaxAgeHours: 24,
+  // Mizrahi/Leumi transfer actions are not pushed when that bank's balance is older than this.
+  salaryBankPushMaxAgeHours: 48,
   minTransfer: 100,
   // Cards billed to each account. Hapoalim gets every other credit card; 0046 is the Isracard Direct
   // debit card (charged immediately in Hapoalim, already reflected in the balance) and is excluded.
@@ -208,11 +210,15 @@ export function computeTransfersPlan({ accounts, cardTxns, now = new Date(), con
   // Shortfalls on Mizrahi/Leumi are topped up from Hapoalim, so reserve them before recommending the money-market fund.
   const topUpsOut = mizrahi.shortfall + leumi.shortfall;
   const projectedAvailable = hInfo.balance === null ? null : round2(hInfo.balance + transfersIn - topUpsOut - upcomingTotal - buffer);
-  const moneyMarketRecommendation = projectedAvailable !== null && projectedAvailable >= cfg.moneyMarketMin
+  // A Hapoalim balance older than moneyMarketPushMaxAgeHours (or missing) never yields a money-market recommendation.
+  const hUpdDate = hInfo.updatedAt ? new Date(hInfo.updatedAt) : null;
+  const moneyMarketSkippedStale = hInfo.missing || !hUpdDate
+    || now.getTime() - hUpdDate.getTime() > cfg.moneyMarketPushMaxAgeHours * HOUR_MS;
+  const moneyMarketRecommendation = !moneyMarketSkippedStale && projectedAvailable !== null && projectedAvailable >= cfg.moneyMarketMin
     ? Math.floor(projectedAvailable / 1000) * 1000 : 0;
   const hapoalim = {
     ...hInfo, salaryDate: salaries.household, horizon, items, upcomingTotal, transfersIn, topUpsOut, buffer,
-    projectedAvailable, moneyMarketRecommendation,
+    projectedAvailable, moneyMarketRecommendation, moneyMarketSkippedStale,
   };
 
   return {
@@ -291,7 +297,8 @@ const itemsText = items => items.length ? items.map(itemText).join(' · ') : 'א
 // opts.push = true for the automatic push (no "nothing to do" line, push title).
 export function formatTransfersMessage(plan, { push = false, omitMoneyMarket = false } = {}) {
   const A = plan.accounts;
-  const actions = transfersActions(plan).filter(a => !(omitMoneyMarket && a.kind === 'money_market'));
+  const actions = transfersActions(plan).filter(a => !(omitMoneyMarket && a.kind === 'money_market'))
+    .filter(a => !(push && (a.bank === 'mizrahi' || a.bank === 'leumi') && salaryBankTooOld(A[a.bank], new Date(plan.generatedAt))));
   const lines = [];
   if (push) lines.push('💸 <b>המלצת העברות בין חשבונות</b>', '');
   lines.push('<b>לביצוע עכשיו:</b>');
@@ -317,13 +324,14 @@ export function formatTransfersMessage(plan, { push = false, omitMoneyMarket = f
   }
 
   const h = A.hapoalim;
-  if (h.missing) lines.push('<b>פועלים</b>: אין יתרה שמורה');
+  if (h.missing) lines.push('<b>פועלים</b>: אין יתרה שמורה', 'יתרת פועלים ישנה, לא מחשב המלצת קרן כספית');
   else {
     lines.push('<b>פועלים</b> (עד ' + dm(h.horizon) + '): צפוי ' + ils(h.upcomingTotal) + ' — ' + itemsText(h.items) +
       (h.transfersIn > 0 ? ' · נכנס מהעברות ' + ils(h.transfersIn) : '') +
       (h.topUpsOut > 0 ? ' · כיסוי חוסרים ' + ils(h.topUpsOut) : '') +
       ' · כרית ' + ils(h.buffer) + ' · פנוי ' + ils(h.projectedAvailable) +
       (h.moneyMarketRecommendation > 0 && !omitMoneyMarket ? ' · 💰 לקרן כספית ' + ils(h.moneyMarketRecommendation) : ''));
+    if (h.moneyMarketSkippedStale) lines.push('יתרת פועלים ישנה, לא מחשב המלצת קרן כספית');
     if (h.stale) lines.push('⚠️ יתרת פועלים לא עודכנה מעל 36 שעות');
   }
 
@@ -340,16 +348,18 @@ export function formatTransfersMessage(plan, { push = false, omitMoneyMarket = f
 
 export const PUSH_STATE_DOC = 'transfers_push_state';
 
+export function salaryBankTooOld(a, now, cfg = TRANSFERS_CONFIG) {
+  const upd = a?.updatedAt ? toDate(a.updatedAt) : null;
+  return !a || a.missing || !upd || now.getTime() - upd.getTime() > cfg.salaryBankPushMaxAgeHours * HOUR_MS;
+}
+
 // Pushes the action-first message to Telegram only when there is something to do, and never repeats the same
 // action signature (amounts rounded to 500) within pushDedupDays. Silent when there are no actions.
 export async function maybePushTransfersRecommendation({ plan = null, now = new Date(), db = getDb(), send, cfg = TRANSFERS_CONFIG } = {}) {
   const p = plan ?? await loadTransfersPlan({ now, db });
-  // Money-market recommendation relies on the Hapoalim balance: ignore it for pushes when that balance is stale.
-  // The money-market recommendation is pushed only if the Hapoalim balance is at most moneyMarketPushMaxAgeHours old.
-  const h = p.accounts.hapoalim;
-  const hUpd = h.updatedAt ? toDate(h.updatedAt) : null;
-  const mmFresh = !h.missing && !!hUpd && now.getTime() - hUpd.getTime() <= cfg.moneyMarketPushMaxAgeHours * HOUR_MS;
-  const actions = transfersActions(p, cfg).filter(a => !(a.kind === 'money_market' && !mmFresh));
+  // Money-market is 0 when the Hapoalim balance is > 24h old/missing; Mizrahi/Leumi actions are dropped when that bank is > 48h old.
+  const actions = transfersActions(p, cfg)
+    .filter(a => !((a.bank === 'mizrahi' || a.bank === 'leumi') && salaryBankTooOld(p.accounts[a.bank], now, cfg)));
   if (!actions.length) return { pushed: false, reason: 'no_actions', signature: null };
   const signature = transfersSignature(actions, p);
   const ref = db.collection(ALERTS_COLLECTION).doc(PUSH_STATE_DOC);
@@ -363,7 +373,7 @@ export async function maybePushTransfersRecommendation({ plan = null, now = new 
   });
   if (!claimed) return { pushed: false, reason: 'duplicate', signature };
   try {
-    await send(formatTransfersMessage(p, { push: true, omitMoneyMarket: !mmFresh }));
+    await send(formatTransfersMessage(p, { push: true }));
   } catch (e) {
     if (claimed.prev) await ref.set(claimed.prev).catch(() => {});
     else await ref.delete().catch(() => {});
