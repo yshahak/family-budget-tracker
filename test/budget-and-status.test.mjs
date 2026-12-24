@@ -101,7 +101,9 @@ describe('buildSummaryMessage & formatFreshnessLine', () => {
     assert.ok(text.includes('🟢 תקינות (2):'));
     assert.ok(text.includes('אוכל 50%'));
     assert.ok(text.includes('תחבורה 45%'));
-    assert.ok(text.includes('🟢 בתקציב (1): הלוואות 94%'));
+    assert.ok(text.includes('🟢 בתקציב (1):\n• הלוואות 94%'));
+    assert.ok(text.includes('🟢 תקינות (2):\n• '));
+    assert.ok(!text.includes(' · '));
     assert.ok(text.includes('🔵 <b>חסכונות</b>'));
   });
 });

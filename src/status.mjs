@@ -191,7 +191,8 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
   }
   lines.push(`💰 <b>סה"כ שולם:</b> ₪${fmtIls(totalSpent)} / ₪${fmtIls(totalBudget)} (${pctOf(totalSpent, totalBudget)}%)`);
   if (totalFuture > 0) {
-    lines.push(`⏳ <b>צפוי בהמשך החודש:</b> ₪${fmtIls(totalFuture)} (עם צפוי: ₪${fmtIls(totalSpent + totalFuture)})`);
+    lines.push(`⏳ <b>צפוי בהמשך החודש:</b> ₪${fmtIls(totalFuture)}`);
+    lines.push(`📊 <b>סה"כ שולם + צפוי עד סוף החודש:</b> ₪${fmtIls(totalSpent + totalFuture)}`);
   }
 
   // Variable section: attention first, healthy folded
@@ -203,8 +204,8 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
     lines.push(formatBucketRow(b));
   }
   if (varHealthy.length > 0) {
-    const compact = varHealthy.map(b => `${esc(b.name)} ${Math.round(b.sev.pct)}%`).join(' · ');
-    lines.push(`🟢 תקינות (${varHealthy.length}): ${compact}`);
+    lines.push(`🟢 תקינות (${varHealthy.length}):`);
+    for (const b of varHealthy) lines.push(`• ${esc(b.name)} ${Math.round(b.sev.pct)}%`);
   }
 
   // Fixed section: any overrun shown in full, healthy folded
@@ -216,8 +217,8 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
     lines.push(formatBucketRow(b));
   }
   if (fixHealthy.length > 0) {
-    const compact = fixHealthy.map(b => `${esc(b.name)} ${Math.round(b.sev.pct)}%`).join(' · ');
-    lines.push(`🟢 בתקציב (${fixHealthy.length}): ${compact}`);
+    lines.push(`🟢 בתקציב (${fixHealthy.length}):`);
+    for (const b of fixHealthy) lines.push(`• ${esc(b.name)} ${Math.round(b.sev.pct)}%`);
   }
 
   // Episodic section: attention first, healthy folded (no 85% mid-month warning)
@@ -229,8 +230,8 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
       lines.push(formatBucketRow(b));
     }
     if (epiHealthy.length > 0) {
-      const compact = epiHealthy.map(b => `${esc(b.name)} ${Math.round(b.sev.pct)}%`).join(' · ');
-      lines.push(`🟢 בתקציב (${epiHealthy.length}): ${compact}`);
+      lines.push(`🟢 בתקציב (${epiHealthy.length}):`);
+      for (const b of epiHealthy) lines.push(`• ${esc(b.name)} ${Math.round(b.sev.pct)}%`);
     }
   }
 

@@ -104,7 +104,7 @@ export function buildHtml(buckets, label, { month = null, now = new Date() } = {
   const totalPct    = pctOf(totalSpent, totalBudget);
   const totalSev    = classifySeverity({ spent: varSpent, budget: varBudget, kind: 'variable' });
   const futureBanner = totalFuture > 0
-    ? `<div class="future-note">⏳ צפוי בהמשך החודש: ₪${fmt(totalFuture)} (עם צפוי: ₪${fmt(totalSpent + totalFuture)})</div>`
+    ? `<div class="future-note">⏳ צפוי בהמשך החודש: ₪${fmt(totalFuture)} · סה"כ שולם + צפוי עד סוף החודש: ₪${fmt(totalSpent + totalFuture)}</div>`
     : '';
 
   return `<!DOCTYPE html>

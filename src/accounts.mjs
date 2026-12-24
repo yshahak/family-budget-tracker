@@ -84,7 +84,7 @@ function stamp(d) {
   return p('day') + '/' + p('month') + ' ' + p('hour') + ':' + p('minute');
 }
 
-// One line, e.g. "🏦 יתרות: פועלים ₪12,345 · מזרחי ₪3,000 ⚠️ (עודכן 20/12 08:00)"
+// Header line + one line per bank, e.g. "🏦 יתרות:\n• פועלים: ₪12,345 ⚠️ (ישן, עודכן 20/12 08:00)\n• מזרחי: ₪3,000"
 export function formatBankBalancesLine(accounts, now = new Date()) {
   const rows = (accounts ?? []).filter(a => typeof a.balance === 'number' && Number.isFinite(a.balance));
   if (!rows.length) return null;
@@ -93,14 +93,14 @@ export function formatBankBalancesLine(accounts, now = new Date()) {
     .map(a => {
       const label = BANK_LABELS[a.company] ?? a.company;
       const sign = a.balance < 0 ? '-' : '';
-      let s = label + ' ' + sign + '₪' + fmtIls(a.balance);
+      let s = '• ' + label + ': ' + sign + '₪' + fmtIls(a.balance);
       if (isBalanceStale(a.updatedAt, now)) {
         const d = toDate(a.updatedAt);
         s += ' ⚠️ (ישן' + (d ? ', עודכן ' + stamp(d) : '') + ')';
       }
       return s;
     });
-  return '🏦 <b>יתרות:</b> ' + parts.join(' · ');
+  return '🏦 <b>יתרות:</b>\n' + parts.join('\n');
 }
 
 // ── Card minimums ───────────────────────────────────────────────────────────
@@ -152,8 +152,8 @@ export async function getCardMinimums({ now = new Date(), db = getDb() } = {}) {
 export function formatCardMinimumsLine(minimums) {
   if (!minimums?.length) return null;
   const parts = minimums.map(m =>
-    m.label + ': ₪' + fmtIls(m.spent) + ' / ₪' + fmtIls(m.target) + (m.met ? ' ✅' : ' (חסר ₪' + fmtIls(m.remaining) + ')'));
-  return '💳 <b>מינימום כרטיסים:</b> ' + parts.join(' · ');
+    '• ' + m.label + ': ₪' + fmtIls(m.spent) + ' / ₪' + fmtIls(m.target) + (m.met ? ' ✅' : ' (חסר ₪' + fmtIls(m.remaining) + ')'));
+  return '💳 <b>מינימום כרטיסים:</b>\n' + parts.join('\n');
 }
 
 // ── 25th-of-month alert ─────────────────────────────────────────────────────

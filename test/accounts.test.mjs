@@ -66,7 +66,8 @@ describe('bank balances', () => {
     assert.equal(isBalanceStale(new Date(NOW.getTime() - 23 * 3600e3), NOW), false);
     assert.equal(isBalanceStale(new Date(NOW.getTime() - 25 * 3600e3), NOW), true);
     const fresh = formatBankBalancesLine([{ company: 'hapoalim', balance: 31500, updatedAt: new Date(NOW.getTime() - 3600e3) }], NOW);
-    assert.ok(fresh.includes('פועלים ₪31,500'));
+    assert.ok(fresh.includes('• פועלים: ₪31,500'));
+    assert.ok(fresh.startsWith('🏦 <b>יתרות:</b>\n'));
     assert.ok(!fresh.includes('⚠️'));
     const stale = formatBankBalancesLine([{ company: 'hapoalim', balance: 31500, updatedAt: new Date(NOW.getTime() - 30 * 3600e3) }], NOW);
     assert.ok(stale.includes('⚠️'));
@@ -237,7 +238,7 @@ describe('balance-only bank profiles (Leumi)', () => {
 
   test('balance line shows Hapoalim, Mizrahi and Leumi', () => {
     const line = formatBankBalancesLine(extractBankBalances(results, NOW), NOW);
-    for (const l of ['פועלים', 'מזרחי', 'לאומי ₪644']) assert.ok(line.includes(l), l);
+    for (const l of ['פועלים', 'מזרחי', '• לאומי: ₪644']) assert.ok(line.includes(l), l);
     assert.ok(!line.includes('⚠️'));
   });
 
