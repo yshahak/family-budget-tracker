@@ -13,6 +13,7 @@ import { buildBudgetMessage, buildBudgetKeyboard } from './budget-ui.mjs';
 import { requireRelayToken, handleSmsOtp, handleSmsHeartbeat, handleSmsTokenCommand } from './sms-relay.mjs';
 import { requireReadToken, handleSmsInboxPost, handleSmsInboxGet } from './sms-inbox.mjs';
 import { mountBudgetApi } from './budget-api.mjs';
+import { mountTagApi } from './tag-api.mjs';
 import { maybeSendCardMinimumAlert } from './accounts.mjs';
 import { loadTransfersPlan, formatTransfersMessage } from './transfers.mjs';
 import { isAllowedChat, requireSchedulerToken, requireWebhookSecret } from './auth.mjs';
@@ -102,6 +103,7 @@ app.post('/sms-inbox', requireRelayToken, handleSmsInboxPost);
 app.get('/sms-inbox', requireReadToken, handleSmsInboxGet);
 // Read-only budget data API for an external assistant (BUDGET_READ_TOKEN; Bearer or x-api-key)
 mountBudgetApi(app);
+mountTagApi(app);
 
 if (WEBHOOK_URL) {
   app.post('/webhook', requireWebhookSecret, (req, res) => {
