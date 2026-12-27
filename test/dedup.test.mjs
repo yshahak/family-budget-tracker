@@ -29,6 +29,29 @@ function makeDb(docs = {}) {
             },
           };
         },
+        // Minimal query support: chained where(field, '==', value) + get().
+        where(field, _op, value) {
+          const filters = [[field, value]];
+          const q = {
+            where(f, _o, v) { filters.push([f, v]); return q; },
+            async get() {
+              const docs = [];
+              for (const [id, data] of store) {
+                if (!filters.every(([f, v]) => data?.[f] === v)) continue;
+                docs.push({
+                  id,
+                  data: () => store.get(id),
+                  ref: {
+                    async delete() { store.delete(id); },
+                    async update(fields) { store.set(id, { ...store.get(id), ...fields }); },
+                  },
+                });
+              }
+              return { docs };
+            },
+          };
+          return q;
+        },
         // expose store for assertions
         _store: store,
       };
