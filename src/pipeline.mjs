@@ -1,5 +1,5 @@
 import { scrapeAll } from './scraper.mjs';
-import { filterNew, purgeStalePending, saveTxn, updateTelegramMessageId, updateCategoryAuto } from './dedup.mjs';
+import { filterNew, purgeStalePending, carryPurgedDecisions, saveTxn, updateTelegramMessageId, updateCategoryAuto, isUserCategorized } from './dedup.mjs';
 import { categorize } from './categorizer.mjs';
 import { sendTransaction, updateMessageText, getBot } from './notifier.mjs';
 import { getMonthlyBudgetInfo, txnMonthOf } from './budget.mjs';
@@ -50,6 +50,7 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
     totalFound += txns.length;
 
     let newTxns, pendingResolved, resolved;
+    let purgedPending = [];
     try {
       ({ newTxns, pendingResolved, resolved } = await filterNew(txns, accountNumber, owner));
     } catch (err) {
@@ -62,13 +63,18 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
     if (company === 'hapoalim') {
       try {
         const purged = await purgeStalePending(txns, accountNumber, owner, startDate);
-        if (purged.length) logger.info(`[pipeline] ${owner}/${accountNumber}: purged ${purged.length} stale pending`, { purged });
+        purgedPending = purged;
+        if (purged.length) logger.info(`[pipeline] ${owner}/${accountNumber}: purged ${purged.length} stale pending`, { purged: purged.map(({ data, ...rest }) => rest) });
       } catch (err) {
         logger.error(`purgeStalePending failed for ${owner}/${accountNumber}: ${err.message}`, { error: err.message });
       }
     }
 
     newTxns = newTxns.filter(t => t.chargedAmount !== 0);
+    if (purgedPending.length) {
+      const carried = carryPurgedDecisions(purgedPending, newTxns);
+      if (carried.length) logger.info(`[pipeline] ${owner}/${accountNumber}: carried user decisions from purged pending`, { carried });
+    }
     totalPendingResolved += pendingResolved;
     logger.info(`[pipeline] ${owner}/${accountNumber}: ${newTxns.length} new of ${txns.length}, ${pendingResolved} pending resolved`, {
       owner, accountNumber, newCount: newTxns.length, total: txns.length, pendingResolved,
@@ -77,7 +83,7 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
     // Memo/beneficiary detail only becomes available once a transaction settles — re-run
     // categorization now that it's here, unless the user already categorized it manually.
     for (const { id, txn, previousCategorySource } of resolved) {
-      if (previousCategorySource === 'manual' || !txn.memo) continue;
+      if (isUserCategorized(previousCategorySource) || !txn.memo) continue;
       try {
         const { category, source } = await categorize(txn.description, txn.memo);
         if (category) await updateCategoryAuto(id, category, source);
@@ -88,16 +94,31 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
 
     for (const txn of newTxns) {
       try {
-        const { category, source } = await categorize(txn.description, txn.memo);
+        let { category, source } = await categorize(txn.description, txn.memo);
+        const carried = txn._carried ?? null;
+        if (carried && isUserCategorized(carried.categorySource)) {
+          category = carried.category ?? null;
+          source = carried.categorySource;
+        }
+        const carriedMessageId = carried?.telegramMessageId ?? null;
 
         // Save first so spending query includes this transaction
-        await saveTxn(txn, accountNumber, owner, category, source, null);
+        await saveTxn(txn, accountNumber, owner, category, source, carriedMessageId);
 
         const txnMonth = txnMonthOf(txn.date);
-        const budgetInfo = category ? await getMonthlyBudgetInfo(category, txnMonth) : null;
-        const messageId = await sendTransaction(txn, accountNumber, owner, txn._id, category, budgetInfo);
-
-        if (messageId) await updateTelegramMessageId(txn._id, messageId);
+        const budgetInfo = category && !carried?.ignored ? await getMonthlyBudgetInfo(category, txnMonth) : null;
+        if (txn._suppressNotify) {
+          // Already announced while pending (or explicitly ignored): don't post it again.
+          // Point the existing message at the new doc id so its buttons keep working.
+          if (carriedMessageId != null) {
+            await updateMessageText(carriedMessageId, txn, accountNumber, owner, txn._id, category, budgetInfo, carried?.ignored ?? false)
+              .catch(e => logger.error('carried telegram update failed: ' + e.message, { id: txn._id }));
+          }
+          logger.info(`[pipeline] ${owner}/${accountNumber}: skipped duplicate Telegram notification`, { id: txn._id, carriedFrom: txn._carriedFrom ?? null });
+        } else {
+          const messageId = await sendTransaction(txn, accountNumber, owner, txn._id, category, budgetInfo);
+          if (messageId) await updateTelegramMessageId(txn._id, messageId);
+        }
         totalNew++;
       } catch (err) {
         const msg = `Failed to process txn ${txn.description}: ${err.message}`;
