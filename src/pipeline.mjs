@@ -10,12 +10,84 @@ import { maybePushTransfersRecommendation } from './transfers.mjs';
 import { checkProjectOverPlanAlerts } from './projects.mjs';
 import { TELEGRAM_CHAT_ID } from './config.mjs';
 
-export async function runPipeline({ companies, startDate: startDateOverride } = {}) {
-  const startDate = startDateOverride ?? (() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 30);
-    return d;
-  })();
+const DEFAULT_LOOKBACK_DAYS = 30;
+const MAX_CATCHUP_DAYS = 180;
+
+function daysAgo(days, from = new Date()) {
+  const d = new Date(from);
+  d.setDate(d.getDate() - days);
+  return d;
+}
+
+function profileGroup(profile) {
+  return String(profile).split('/')[0];
+}
+
+// If a card login has not succeeded for longer than the normal lookback, start far enough
+// back to recover the gap. Cap the extension so a retired card cannot pull history forever.
+export function catchUpStartDate(logs, { now = new Date() } = {}) {
+  const normal = daysAgo(DEFAULT_LOOKBACK_DAYS, now);
+  const owners = new Set();
+  for (const log of logs) {
+    for (const p of log.profiles || []) {
+      const text = String(p);
+      if (text.includes('/12-')) continue;
+      owners.add(profileGroup(text));
+    }
+  }
+  let earliest = null;
+  for (const owner of owners) {
+    let last = null;
+    for (const log of logs) {
+      const hit = (log.profiles || []).some(p => profileGroup(p) === owner && !String(p).includes('/12-'));
+      if (!hit) continue;
+      const raw = log.createdAt;
+      const t = raw ? new Date(raw) : null;
+      if (!t || Number.isNaN(+t)) continue;
+      if (!last || t > last) last = t;
+    }
+    if (!last) continue;
+    const ageDays = (now - last) / 86400000;
+    if (ageDays > DEFAULT_LOOKBACK_DAYS + 2) {
+      const start = new Date(last);
+      start.setDate(start.getDate() - 3);
+      if (!earliest || start < earliest) earliest = start;
+    }
+  }
+  if (!earliest) return normal;
+  const cap = daysAgo(MAX_CATCHUP_DAYS, now);
+  if (earliest < cap) earliest = cap;
+  return earliest < normal ? earliest : normal;
+}
+
+async function loadRecentScrapeLogs() {
+  const { getDb } = await import('./firestore.mjs');
+  const since = daysAgo(MAX_CATCHUP_DAYS + 5);
+  const snap = await getDb().collection('scrape_logs').where('createdAt', '>=', since).get();
+  return snap.docs.map(d => {
+    const data = d.data();
+    const created = data.createdAt?.toDate ? data.createdAt.toDate() : data.createdAt;
+    return { ...data, createdAt: created };
+  });
+}
+
+export async function runPipeline({ companies, startDate: startDateOverride, notify = true, untilDate } = {}) {
+  let startDate = startDateOverride ?? null;
+  let catchUp = false;
+  if (!startDate) {
+    startDate = daysAgo(DEFAULT_LOOKBACK_DAYS);
+    try {
+      const logs = await loadRecentScrapeLogs();
+      const extended = catchUpStartDate(logs);
+      if (extended < startDate) {
+        startDate = extended;
+        catchUp = true;
+        logger.info('[pipeline] Extended lookback after a scrape gap', { startDate: startDate.toISOString().slice(0, 10) });
+      }
+    } catch (err) {
+      logger.error('[pipeline] Catch-up lookback check failed: ' + err.message, { error: err.message });
+    }
+  }
   logger.info('[pipeline] Start date', { startDate: startDate.toISOString().slice(0, 10) });
 
   const { results: accounts, errors: scrapeErrors } = await scrapeAll(startDate, { companies });
@@ -72,6 +144,10 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
     }
 
     newTxns = newTxns.filter(t => t.chargedAmount !== 0);
+    if (untilDate) {
+      const until = new Date(untilDate);
+      newTxns = newTxns.filter(t => new Date(t.date) <= until);
+    }
     if (purgedPending.length) {
       const carried = carryPurgedDecisions(purgedPending, newTxns);
       if (carried.length) logger.info(`[pipeline] ${owner}/${accountNumber}: carried user decisions from purged pending`, { carried });
@@ -109,7 +185,10 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
         const txnMonth = txnMonthOf(txn.date);
         const isCarriedEpisodic = Boolean(carried?.episodic || carried?.project);
         const budgetInfo = category && !carried?.ignored && !isCarriedEpisodic ? await getMonthlyBudgetInfo(category, txnMonth) : null;
-        if (txn._suppressNotify) {
+        const historicalCatchUp = catchUp && (Date.now() - new Date(txn.date).getTime()) > DEFAULT_LOOKBACK_DAYS * 86400000;
+        if (!notify || historicalCatchUp) {
+          logger.info('[pipeline] notification suppressed for backfill', { id: txn._id });
+        } else if (txn._suppressNotify) {
           // Already announced while pending (or explicitly ignored): don't post it again.
           // Point the existing message at the new doc id so its buttons keep working.
           if (carriedMessageId != null) {
@@ -136,7 +215,7 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
   // Bank "דירקט" lines duplicate the Isracard Direct card's own rows — ignore them once matched. Runs after
   // every scrape (card rows and bank rows arrive in different runs); never fails the pipeline.
   try {
-    const { matches, unmatched } = await applyDirectMatches();
+    const { matches, unmatched } = notify ? await applyDirectMatches() : { matches: [], unmatched: [] };
     logger.info('[pipeline] Direct cross-match', { matched: matches.length, unmatched: unmatched.length });
     for (const { bank } of matches) {
       if (!bank.telegramMessageId) continue;
@@ -148,9 +227,9 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
   }
 
   try {
-    const projRes = await checkProjectOverPlanAlerts({
+    const projRes = notify ? await checkProjectOverPlanAlerts({
       send: t => getBot().sendMessage(TELEGRAM_CHAT_ID, t, { parse_mode: 'HTML' }),
-    });
+    }) : { alerted: [] };
     if (projRes.alerted.length) {
       logger.info('[pipeline] Project over-plan alerts sent', { alerted: projRes.alerted });
     }
