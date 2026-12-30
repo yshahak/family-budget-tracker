@@ -2,7 +2,7 @@
 // bank charge (e.g. the monthly Ali Zahav invoice) across several categories, without changing the
 // original transaction fields (chargedAmount, date, category).
 //
-//   splits: [{ category: string, amount: number /* positive ILS */, label?: string }, ...]
+//   splits: [{ category: string, amount: number /* positive ILS */, label?: string, project?: string, episodic?: boolean }, ...]
 //   splitsSource: string            e.g. 'ali-zahav-invoice-2026-11'
 //   splitsUpdatedAt: Timestamp|ISO
 //
@@ -11,6 +11,24 @@
 // and the transaction falls back to its own category.
 
 const TOLERANCE = 0.01 + 1e-9;
+
+function cleanProject(v) {
+  return typeof v === 'string' && v.trim() !== '' ? v.trim() : null;
+}
+
+export function resolveAllocationEpisodic(txn, split = null) {
+  const parentProject = cleanProject(txn?.project);
+  const parentEpisodic = txn?.episodic === true || parentProject !== null;
+  if (!split) {
+    return { episodic: parentEpisodic, project: parentEpisodic ? parentProject : null };
+  }
+  const splitProject = cleanProject(split.project);
+  if (split.episodic === false && !splitProject) {
+    return { episodic: false, project: null };
+  }
+  const episodic = split.episodic === true || splitProject !== null || parentEpisodic;
+  return { episodic, project: episodic ? (splitProject ?? parentProject) : null };
+}
 
 function invalidReason(txn) {
   const splits = txn.splits;
@@ -42,14 +60,20 @@ export function getValidSplits(txn) {
   return txn.splits;
 }
 
-// Allocations of a transaction to categories: [{ category, chargedAmount, split|null }].
+// Allocations of a transaction to categories: [{ category, chargedAmount, split|null, episodic, project }].
 // Each allocation keeps the sign convention of chargedAmount (negative = expense, positive = refund).
 // With valid splits, the parent category is NOT included (no double counting).
 export function txnAllocations(txn) {
   const splits = getValidSplits(txn);
-  if (!splits) return [{ category: txn.category, chargedAmount: txn.chargedAmount, split: null }];
+  if (!splits) {
+    const { episodic, project } = resolveAllocationEpisodic(txn, null);
+    return [{ category: txn.category, chargedAmount: txn.chargedAmount, split: null, episodic, project }];
+  }
   const sign = txn.chargedAmount < 0 ? -1 : 1;
-  return splits.map(s => ({ category: s.category.trim(), chargedAmount: sign * s.amount, split: s }));
+  return splits.map(s => {
+    const { episodic, project } = resolveAllocationEpisodic(txn, s);
+    return { category: s.category.trim(), chargedAmount: sign * s.amount, split: s, episodic, project };
+  });
 }
 
 // True when the transaction's own category or any of its valid split categories equals `category`.

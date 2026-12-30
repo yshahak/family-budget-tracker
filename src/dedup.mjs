@@ -56,6 +56,7 @@ const MAX_OCCURRENCE_PROBE = 10;
 // a manual category, splits or a tag silently disappear (and Telegram gets a duplicate).
 const USER_DECISION_FIELDS = [
   'ignored', 'ignoredReason',
+  'episodic', 'project',
   'splits', 'splitsSource', 'splitsUpdatedAt',
   'tagNote', 'tagSource', 'taggedAt',
   'telegramMessageId',

@@ -128,7 +128,7 @@ export function txnMonthOf(iso) {
 }
 
 // Returns { start, end } ISO strings (Israel-midnight bounds) for 'YYYY-MM' or the current Israel month
-function monthBounds(month) {
+export function monthBounds(month) {
   const m = month ?? currentMonth();
   const [year, m1] = m.split('-').map(Number);
   return { start: israelMonthStart(year, m1 - 1), end: israelMonthStart(year, m1) };
@@ -151,7 +151,7 @@ export function aggregateBucketSpend(txns, buckets, { now = new Date() } = {}) {
     const allocations = txnAllocations(t);
     const future = isFutureTransaction(t.date, now);
     for (const a of allocations) {
-      if (!a.category) continue;
+      if (!a.category || a.episodic) continue;
       const spendDelta = -a.chargedAmount; // negative chargedAmount = expense (+), positive = refund (-)
       if (future) {
         futureByCat[a.category] = (futureByCat[a.category] || 0) + spendDelta;
@@ -229,11 +229,11 @@ export function bucketTransactionViews(txns, bucket, { now = new Date() } = {}) 
     const isSplit = allocations.some(a => a.split);
     const isFuture = isFutureTransaction(t.date, now);
     if (!isSplit) {
-      if (bucket.categories.includes(t.category)) rows.push({ ...t, isFuture });
+      if (!allocations[0]?.episodic && bucket.categories.includes(t.category)) rows.push({ ...t, isFuture });
       continue;
     }
     for (const a of allocations) {
-      if (!bucket.categories.includes(a.category)) continue;
+      if (a.episodic || !bucket.categories.includes(a.category)) continue;
       rows.push({
         ...t,
         chargedAmount: a.chargedAmount,

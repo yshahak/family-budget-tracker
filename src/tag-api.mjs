@@ -2,15 +2,18 @@ import { getDb } from './firestore.mjs';
 import { tokenMatches } from './sms-relay.mjs';
 import { CATEGORIES } from './categories.mjs';
 import { BUDGET_BUCKETS } from './budget.mjs';
+import { findProjectByName, isProjectOpenForDate } from './projects.mjs';
 
-// Narrow write endpoint for tagging "black hole" transactions (בהצדעה, Bit, PayBox).
+// Narrow write endpoint for tagging transactions:
+//   - Category tagging is restricted to allowlisted "black hole" descriptions (בהצדעה, Bit, PayBox).
+//   - Episodic/project tagging (`episodic`, `project`) is allowed on any transaction, validated
+//     against `budget_projects` (must exist and be open for the transaction's date), and supports clearing.
 // Separate from the read-only budget API: authenticated with per-agent write tokens from
 // TAG_WRITE_TOKENS (JSON map {"tagger-<name>": "<token>"}), never with BUDGET_READ_TOKEN.
-// Only category / tagNote / tagSource may be set, and only on allowlisted descriptions.
 // Not listed in any public docs on purpose.
 
 export const TAG_SOURCES = new Set(['order-email', 'spouse-answer', 'owner-chat']);
-export const ALLOWED_BODY_KEYS = new Set(['category', 'tagNote', 'tagSource', 'force']);
+export const ALLOWED_BODY_KEYS = new Set(['category', 'tagNote', 'tagSource', 'force', 'episodic', 'project']);
 export const TAG_NOTE_MAX = 200;
 export const RATE_LIMIT_MAX = 30;
 export const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
@@ -89,15 +92,70 @@ export function validateTagBody(body, categories = allowedCategories()) {
   for (const k of Object.keys(body)) {
     if (!ALLOWED_BODY_KEYS.has(k)) return { error: 'field not allowed: ' + k };
   }
-  const { category, tagNote, tagSource, force } = body;
-  if (typeof category !== 'string' || !categories.has(category)) return { error: 'unknown category' };
+  const hasCategory = Object.prototype.hasOwnProperty.call(body, 'category');
+  const hasEpisodic = Object.prototype.hasOwnProperty.call(body, 'episodic');
+  const hasProject = Object.prototype.hasOwnProperty.call(body, 'project');
+
+  if (!hasCategory && !hasEpisodic && !hasProject) {
+    return { error: 'must provide category, episodic, or project' };
+  }
+
+  let category;
+  if (hasCategory) {
+    if (typeof body.category !== 'string' || !categories.has(body.category)) return { error: 'unknown category' };
+    category = body.category;
+  }
+
+  let episodic;
+  let project;
+  const hasEpisodicUpdate = hasEpisodic || hasProject;
+  if (hasEpisodicUpdate) {
+    if (hasEpisodic && typeof body.episodic !== 'boolean') {
+      return { error: 'episodic must be a boolean' };
+    }
+    if (hasProject && body.project !== null && typeof body.project !== 'string') {
+      return { error: 'project must be a string or null' };
+    }
+    const rawProject = hasProject ? body.project : undefined;
+    const trimmedProject = typeof rawProject === 'string' ? rawProject.trim() : rawProject;
+    if (typeof rawProject === 'string' && !trimmedProject) {
+      return { error: 'project must not be empty (use null to clear)' };
+    }
+    if (body.episodic === true && !trimmedProject) {
+      return { error: 'project is required when episodic is true' };
+    }
+    if (body.episodic === false && trimmedProject) {
+      return { error: 'cannot set project when episodic is false' };
+    }
+    if (trimmedProject) {
+      episodic = true;
+      project = trimmedProject;
+    } else {
+      episodic = false;
+      project = null;
+    }
+  }
+
+  const { tagNote, tagSource, force } = body;
   if (typeof tagNote !== 'string') return { error: 'tagNote must be a string' };
   const note = tagNote.trim();
   if (!note) return { error: 'tagNote must not be empty' };
   if ([...note].length > TAG_NOTE_MAX) return { error: 'tagNote too long (max ' + TAG_NOTE_MAX + ')' };
   if (typeof tagSource !== 'string' || !TAG_SOURCES.has(tagSource)) return { error: 'invalid tagSource' };
   if (force !== undefined && typeof force !== 'boolean') return { error: 'force must be a boolean' };
-  return { value: { category, tagNote: note, tagSource, force: force === true } };
+
+  return {
+    value: {
+      hasCategory,
+      category,
+      hasEpisodicUpdate,
+      episodic,
+      project,
+      tagNote: note,
+      tagSource,
+      force: force === true,
+    },
+  };
 }
 
 // In-memory sliding window per agent (Cloud Run max instances = 1).
@@ -127,7 +185,7 @@ export function createTagHandler({ db = null, limiter = createRateLimiter(), get
 
       const v = validateTagBody(req.body);
       if (v.error) return res.status(400).json({ ok: false, error: v.error });
-      const { category, tagNote, tagSource, force } = v.value;
+      const { hasCategory, category, hasEpisodicUpdate, episodic, project, tagNote, tagSource, force } = v.value;
 
       const docId = String(req.params.docId ?? '');
       if (!docId || docId.includes('/')) return res.status(404).json({ ok: false, error: 'not found' });
@@ -137,8 +195,27 @@ export function createTagHandler({ db = null, limiter = createRateLimiter(), get
 
       const pre = await ref.get();
       if (!pre.exists) return res.status(404).json({ ok: false, error: 'not found' });
-      if (!isTaggableDescription(pre.data()?.description)) {
+      const preData = pre.data() ?? {};
+      if (hasCategory && !isTaggableDescription(preData.description)) {
         return res.status(403).json({ ok: false, error: 'description not allowed' });
+      }
+
+      // Validate project exists and is open for this transaction's date before opening the write transaction.
+      let projectDoc = null;
+      if (hasEpisodicUpdate && episodic === true) {
+        projectDoc = await findProjectByName(d, project);
+        if (!projectDoc) {
+          return res.status(400).json({ ok: false, error: 'unknown project' });
+        }
+        const openCheck = isProjectOpenForDate(projectDoc, preData.date);
+        if (!openCheck.open) {
+          return res.status(400).json({
+            ok: false,
+            error: openCheck.reason,
+            closeDate: openCheck.closeDate,
+            txnDate: openCheck.txnDate,
+          });
+        }
       }
 
       const limited = limiter.exceeded(agent);
@@ -147,37 +224,89 @@ export function createTagHandler({ db = null, limiter = createRateLimiter(), get
         const snap = await tx.get(ref);
         if (!snap.exists) return { status: 404, body: { ok: false, error: 'not found' } };
         const cur = snap.data() ?? {};
-        if (!isTaggableDescription(cur.description)) {
+        if (hasCategory && !isTaggableDescription(cur.description)) {
           return { status: 403, body: { ok: false, error: 'description not allowed' } };
         }
-        const previousCategory = cur.category ?? null;
-        if (cur.category === category && cur.tagNote === tagNote && cur.tagSource === tagSource) {
-          return { status: 200, body: { ok: true, docId, category, previousCategory, changed: false } };
+        if (hasEpisodicUpdate && episodic === true && projectDoc) {
+          const openCheck = isProjectOpenForDate(projectDoc, cur.date);
+          if (!openCheck.open) {
+            return {
+              status: 400,
+              body: { ok: false, error: openCheck.reason, closeDate: openCheck.closeDate, txnDate: openCheck.txnDate },
+            };
+          }
         }
+
+        const previousCategory = cur.category ?? null;
+        const previousEpisodic = cur.episodic === true;
+        const previousProject = cur.project ?? null;
+
+        const targetCategory = hasCategory ? category : previousCategory;
+        const targetEpisodic = hasEpisodicUpdate ? episodic : previousEpisodic;
+        const targetProject = hasEpisodicUpdate ? project : previousProject;
+
+        const sameCategory = !hasCategory || cur.category === category;
+        const sameEpisodic = !hasEpisodicUpdate || (previousEpisodic === episodic && previousProject === project);
+        if (sameCategory && sameEpisodic && cur.tagNote === tagNote && cur.tagSource === tagSource) {
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              docId,
+              category: targetCategory,
+              previousCategory,
+              ...(hasEpisodicUpdate ? { episodic: targetEpisodic, project: targetProject, previousEpisodic, previousProject } : {}),
+              changed: false,
+            },
+          };
+        }
+
         const manual = cur.categorySource === 'manual';
-        if (manual && !force) {
+        if (hasCategory && manual && !force) {
           return { status: 409, body: { ok: false, error: 'manual category exists', docId, category: previousCategory } };
         }
         if (limited) return { status: 429, body: { ok: false, error: 'rate limit exceeded' } };
+
         const now = new Date();
-        tx.update(ref, {
-          category,
+        const patch = {
           tagNote,
           tagSource,
-          categorySource: TAGGED_CATEGORY_SOURCE,
           taggedAt: now,
-        });
+        };
+        if (hasCategory) {
+          patch.category = category;
+          patch.categorySource = TAGGED_CATEGORY_SOURCE;
+        }
+        if (hasEpisodicUpdate) {
+          patch.episodic = episodic;
+          patch.project = project;
+        }
+
+        tx.update(ref, patch);
         tx.set(d.collection('tag_audit').doc(), {
           docId,
           previousCategory,
-          category,
+          category: targetCategory,
+          ...(hasEpisodicUpdate ? { previousEpisodic, episodic, previousProject, project } : {}),
           tagNote,
           tagSource,
           agent,
-          forced: manual && force,
+          forced: hasCategory && manual && force,
           timestamp: now,
         });
-        return { status: 200, wrote: true, body: { ok: true, docId, category, previousCategory, changed: true } };
+
+        return {
+          status: 200,
+          wrote: true,
+          body: {
+            ok: true,
+            docId,
+            category: targetCategory,
+            previousCategory,
+            ...(hasEpisodicUpdate ? { episodic: targetEpisodic, project: targetProject, previousEpisodic, previousProject } : {}),
+            changed: true,
+          },
+        };
       });
 
       if (result.wrote) limiter.record(agent);

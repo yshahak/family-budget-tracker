@@ -14,6 +14,7 @@ import { requireRelayToken, handleSmsOtp, handleSmsHeartbeat, handleSmsTokenComm
 import { requireReadToken, handleSmsInboxPost, handleSmsInboxGet } from './sms-inbox.mjs';
 import { mountBudgetApi } from './budget-api.mjs';
 import { mountTagApi } from './tag-api.mjs';
+import { getProjectsSummary, formatProjectsSummaryMessage, checkProjectOverPlanAlerts } from './projects.mjs';
 import { maybeSendCardMinimumAlert } from './accounts.mjs';
 import { loadTransfersPlan, formatTransfersMessage } from './transfers.mjs';
 import { isAllowedChat, requireSchedulerToken, requireWebhookSecret } from './auth.mjs';
@@ -66,6 +67,13 @@ app.post('/daily-status', requireSchedulerToken, async (req, res) => {
     });
   } catch (e) {
     console.error('[card-minimum-alert] error:', e.message);
+  }
+  try {
+    await checkProjectOverPlanAlerts({
+      send: t => getBot().sendMessage(TELEGRAM_CHAT_ID, t, { parse_mode: 'HTML' }),
+    });
+  } catch (e) {
+    console.error('[project-over-plan-alert] error:', e.message);
   }
 });
 
@@ -184,6 +192,19 @@ getBot().onText(/^\/transfers(@\w+)?\s*$/, async (msg) => {
   } catch (e) {
     console.error('[transfers] error:', e.message);
     await getBot().sendMessage(msg.chat.id, '❌ שגיאה בחישוב ההעברות').catch(() => {});
+  }
+});
+
+// /projects and /annual command — episodic projects summary (optionally /projects 2026)
+getBot().onText(/^\/(?:projects|annual)(?:@\w+)?(?:\s+(\d{4}))?\s*$/, async (msg, match) => {
+  if (!checkChatAllowed(msg.chat?.id, '/projects')) return;
+  try {
+    const year = match?.[1] ? Number(match[1]) : null;
+    const summary = await getProjectsSummary({ year });
+    await getBot().sendMessage(msg.chat.id, formatProjectsSummaryMessage(summary, { year }), { parse_mode: 'HTML' });
+  } catch (e) {
+    console.error('[projects] error:', e.message);
+    await getBot().sendMessage(msg.chat.id, '❌ שגיאה בטעינת סיכום הפרויקטים').catch(() => {});
   }
 });
 

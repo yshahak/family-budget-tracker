@@ -7,6 +7,7 @@ import { logger } from './logger.mjs';
 import { applyDirectMatches } from './direct-match.mjs';
 import { saveBankBalances, transactionResults } from './accounts.mjs';
 import { maybePushTransfersRecommendation } from './transfers.mjs';
+import { checkProjectOverPlanAlerts } from './projects.mjs';
 import { TELEGRAM_CHAT_ID } from './config.mjs';
 
 export async function runPipeline({ companies, startDate: startDateOverride } = {}) {
@@ -106,7 +107,8 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
         await saveTxn(txn, accountNumber, owner, category, source, carriedMessageId);
 
         const txnMonth = txnMonthOf(txn.date);
-        const budgetInfo = category && !carried?.ignored ? await getMonthlyBudgetInfo(category, txnMonth) : null;
+        const isCarriedEpisodic = Boolean(carried?.episodic || carried?.project);
+        const budgetInfo = category && !carried?.ignored && !isCarriedEpisodic ? await getMonthlyBudgetInfo(category, txnMonth) : null;
         if (txn._suppressNotify) {
           // Already announced while pending (or explicitly ignored): don't post it again.
           // Point the existing message at the new doc id so its buttons keep working.
@@ -143,6 +145,17 @@ export async function runPipeline({ companies, startDate: startDateOverride } = 
     }
   } catch (err) {
     logger.error('[pipeline] Direct cross-match failed: ' + err.message, { error: err.message });
+  }
+
+  try {
+    const projRes = await checkProjectOverPlanAlerts({
+      send: t => getBot().sendMessage(TELEGRAM_CHAT_ID, t, { parse_mode: 'HTML' }),
+    });
+    if (projRes.alerted.length) {
+      logger.info('[pipeline] Project over-plan alerts sent', { alerted: projRes.alerted });
+    }
+  } catch (err) {
+    logger.error('[pipeline] Project over-plan alerts failed: ' + err.message, { error: err.message });
   }
 
   logger.info(`[pipeline] Done — ${totalNew} new transactions processed`, {

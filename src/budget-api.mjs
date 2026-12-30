@@ -4,6 +4,7 @@ import { txnMonthOf } from './budget.mjs';
 import { txnMatchesCategory } from './splits.mjs';
 import { loadTransfersPlan } from './transfers.mjs';
 import { loadBankAccounts, loadMonthTransactions, computeCardMinimums, isBalanceStale } from './accounts.mjs';
+import { getProjectsSummary } from './projects.mjs';
 
 // Read-only JSON API over the ShahakBudget Firestore data, for an external assistant (Muse) that
 // can't use a GCP service-account key. Protected by its own token, BUDGET_READ_TOKEN, which must be
@@ -216,6 +217,17 @@ export const handleTransfers = (db = null) => wrap('transfers', async (_req, res
   res.json({ ok: true, timezone: TZ, ...plan });
 });
 
+//   GET /api/projects[?year=YYYY] -> episodic projects with totals, plannedAmount, fundingSource, closeDate
+export const handleProjects = (db = null) => wrap('projects', async (req, res) => {
+  let year = null;
+  if (req.query?.year !== undefined && req.query.year !== '') {
+    if (!/^\d{4}$/.test(String(req.query.year))) return res.status(400).json({ ok: false, error: 'bad year (expected YYYY)' });
+    year = Number(req.query.year);
+  }
+  const projects = await getProjectsSummary({ year, db: db ?? getDb() });
+  res.json({ ok: true, timezone: TZ, year, count: projects.length, projects: projects.map(serialize) });
+});
+
 // Mounts the read-only /api routes on an Express app.
 export function mountBudgetApi(app, db = null) {
   const paths = {
@@ -225,6 +237,7 @@ export function mountBudgetApi(app, db = null) {
     '/api/scrape-logs': handleScrapeLogs(db),
     '/api/accounts': handleAccounts(db),
     '/api/transfers': handleTransfers(db),
+    '/api/projects': handleProjects(db),
   };
   for (const [p, h] of Object.entries(paths)) {
     app.get(p, requireBudgetReadToken, h);

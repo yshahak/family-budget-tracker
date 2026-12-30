@@ -11,6 +11,7 @@ import { DISPLAY_NAME } from './config.mjs';
 import { formatTxnDate, formatNumber } from './notifier.mjs';
 import { classifySeverity, getBucketKind } from './severity.mjs';
 import { buildAccountsStatusLines } from './accounts.mjs';
+import { getMonthlyEpisodicSummary, formatMonthlyEpisodicLine } from './projects.mjs';
 
 export { currentMonth };
 
@@ -132,14 +133,17 @@ function sortBySeverity(items) {
 
 // ── Summary ──────────────────────────────────────────────────────────────────
 
-export async function buildSummaryMessage(month = null, { buckets: injectedBuckets, latestLog: injectedLog, now = new Date(), extraLines } = {}) {
+export async function buildSummaryMessage(month = null, { buckets: injectedBuckets, latestLog: injectedLog, episodicSummary: injectedEpisodic, now = new Date(), extraLines } = {}) {
   const m = month ?? currentMonth(now);
   const isCurrent = m === currentMonth(now);
-  const [buckets, latestLog] = await Promise.all([
+  const [buckets, latestLog, episodicSummary] = await Promise.all([
     injectedBuckets ? Promise.resolve(injectedBuckets) : getAllBucketsStatus(m, { now }),
     injectedLog !== undefined
       ? Promise.resolve(injectedLog)
       : (isCurrent ? getLatestScrapeLog() : Promise.resolve(null)),
+    injectedEpisodic !== undefined
+      ? Promise.resolve(injectedEpisodic)
+      : (injectedBuckets ? Promise.resolve(null) : getMonthlyEpisodicSummary(m, { now })),
   ]);
 
   const enriched = buckets.map(b => {
@@ -194,6 +198,8 @@ export async function buildSummaryMessage(month = null, { buckets: injectedBucke
     lines.push(`⏳ <b>צפוי בהמשך החודש:</b> ₪${fmtIls(totalFuture)}`);
     lines.push(`📊 <b>סה"כ שולם + צפוי עד סוף החודש:</b> ₪${fmtIls(totalSpent + totalFuture)}`);
   }
+  const epiLine = formatMonthlyEpisodicLine(episodicSummary);
+  if (epiLine) lines.push(epiLine);
 
   // Variable section: attention first, healthy folded
   const varAttention = sortBySeverity(variable.filter(b => b.sev.level !== 'green'));
