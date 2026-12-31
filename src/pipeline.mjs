@@ -90,7 +90,7 @@ export async function runPipeline({ companies, startDate: startDateOverride, not
   }
   logger.info('[pipeline] Start date', { startDate: startDate.toISOString().slice(0, 10) });
 
-  const { results: accounts, errors: scrapeErrors } = await scrapeAll(startDate, { companies });
+  const { results: accounts, errors: scrapeErrors, engines } = await scrapeAll(startDate, { companies });
 
   // Bank balances -> dedicated bank_accounts collection (never budget_transactions). Never fails the pipeline.
   try {
@@ -247,6 +247,7 @@ export async function runPipeline({ companies, startDate: startDateOverride, not
     totalFound,
     totalNew,
     pendingResolved: totalPendingResolved,
+    engines,
     errors,
   });
 

@@ -15,6 +15,19 @@ export const TELEGRAM_CHAT_ID = required('TELEGRAM_CHAT_ID');
 export const GEMINI_API_KEY = process.env.GEMINI_API_KEY || null;
 export const WEBHOOK_URL = process.env.WEBHOOK_URL || null;
 export const PORT = parseInt(process.env.PORT || '8080', 10);
+export const HAPOALIM_TOKEN_SECRET = process.env.HAPOALIM_TOKEN_SECRET || 'HAPOALIM_PERSISTENT_OTP_TOKEN';
+
+// Per-bank scraper engine switch ('new' = @sergienko4/israeli-bank-scrapers, 'legacy' = local Puppeteer v1.0.4).
+// Can be overridden at runtime without a rebuild via SCRAPER_ENGINE_<COMPANY>=legacy|new (e.g. SCRAPER_ENGINE_HAPOALIM=legacy).
+export function resolveEngine(company, defaultEngine = 'legacy', env = process.env) {
+  const key = `SCRAPER_ENGINE_${String(company).toUpperCase()}`;
+  const raw = env?.[key];
+  if (typeof raw === 'string') {
+    const val = raw.trim().toLowerCase();
+    if (val === 'new' || val === 'legacy') return val;
+  }
+  return defaultEngine;
+}
 
 // Each entry with credentials present becomes an active scrape profile.
 // Add/remove entries to match the bank accounts you want to track.
@@ -28,24 +41,28 @@ const profiles = [
     name: P1,
     displayName: process.env.OWNER1_DISPLAY || 'Owner 1',
     company: 'isracard',
+    engine: resolveEngine('isracard', 'legacy'),
     credentials: { id: process.env.ISRACARD_ID, card6Digits: process.env.ISRACARD_DIGITS, password: process.env.ISRACARD_PASS },
   },
   {
     name: `${P1}-max`,
     displayName: process.env.OWNER1_DISPLAY || 'Owner 1',
     company: 'max',
+    engine: resolveEngine('max', 'legacy'),
     credentials: { username: process.env.MAX_ID, password: process.env.MAX_PASS },
   },
   {
     name: P2,
     displayName: process.env.OWNER2_DISPLAY || 'Owner 2',
     company: 'isracard',
+    engine: resolveEngine('isracard', 'legacy'),
     credentials: { id: process.env.OWNER2_ISRACARD_ID, card6Digits: process.env.OWNER2_ISRACARD_DIGITS, password: process.env.OWNER2_ISRACARD_PASS },
   },
   {
     name: P1,
     displayName: process.env.OWNER1_DISPLAY || 'Owner 1',
     company: 'hapoalim',
+    engine: resolveEngine('hapoalim', 'new'),
     credentials: { userCode: process.env.HAPOALIM_USER, password: process.env.HAPOALIM_PASS },
   },
   // Balance-only: saves the balance to bank_accounts, never writes transactions to budget_transactions
@@ -54,6 +71,7 @@ const profiles = [
     name: P1 + '-mizrahi',
     displayName: process.env.OWNER1_DISPLAY || 'Owner 1',
     company: 'mizrahi',
+    engine: resolveEngine('mizrahi', 'legacy'),
     balanceOnly: true,
     credentials: { username: process.env.MIZRAHI_USER, password: process.env.MIZRAHI_PASS },
   },
@@ -62,6 +80,7 @@ const profiles = [
     name: P2 + '-leumi',
     displayName: process.env.OWNER2_DISPLAY || 'Owner 2',
     company: 'leumi',
+    engine: resolveEngine('leumi', 'legacy'),
     balanceOnly: true,
     credentials: { username: process.env.LEUMI_USER, password: process.env.LEUMI_PASS },
   },
