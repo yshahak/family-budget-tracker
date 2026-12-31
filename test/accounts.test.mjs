@@ -193,7 +193,7 @@ describe('balance-only bank profiles (Mizrahi)', () => {
     assert.deepEqual(saved.map(b => b.id).sort(), ['hapoalim_0464', 'mizrahi_123-5926']);
     const snap = await db.collection('bank_accounts').get();
     const miz = snap.docs.find(d => d.id === 'mizrahi_123-5926').data();
-    assert.deepEqual(miz, { company: 'mizrahi', owner: 'yaakov-mizrahi', accountNumber: '123-5926', balance: 74.69, updatedAt: NOW });
+    assert.deepEqual(miz, { company: 'mizrahi', owner: 'yaakov-mizrahi', accountNumber: '123-5926', balance: 74.69, updatedAt: NOW, outgoingTransfers: [] });
     const tx = await db.collection('budget_transactions').get();
     assert.equal(tx.docs.length, 0);
     // the pipeline only iterates non-balanceOnly results, so Mizrahi txns never reach dedup/saveTxn
@@ -232,7 +232,7 @@ describe('balance-only bank profiles (Leumi)', () => {
     assert.deepEqual(saved.map(b => b.id).sort(), ['hapoalim_0464', 'leumi_111-2221_73', 'mizrahi_123-5926']);
     const snap = await db.collection('bank_accounts').get();
     const leu = snap.docs.find(d => d.id === 'leumi_111-2221_73').data();
-    assert.deepEqual(leu, { company: 'leumi', owner: 'ester-leumi', accountNumber: '111-2221_73', balance: 644.34, updatedAt: NOW });
+    assert.deepEqual(leu, { company: 'leumi', owner: 'ester-leumi', accountNumber: '111-2221_73', balance: 644.34, updatedAt: NOW, outgoingTransfers: [] });
     assert.equal((await db.collection('budget_transactions').get()).docs.length, 0);
   });
 

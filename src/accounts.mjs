@@ -1,5 +1,6 @@
 import { getDb } from './firestore.mjs';
 import { currentMonth, israelDateKey, txnMonthOf } from './budget.mjs';
+import { transferEvidence } from './transfer-transit.mjs';
 
 // Phase 1: bank account balances (dedicated collection, never budget_transactions)
 // + monthly card minimum-spend tracking for the interest-refunded loans.
@@ -40,6 +41,10 @@ export function extractBankBalances(results, now = new Date()) {
     });
     // Save together with the balance, before transactions are written or a recommendation is pushed.
     // An empty array clears previously saved pending rows when they settle or disappear.
+    if (r.transferEvidence) Object.assign(out[out.length - 1], r.transferEvidence);
+    else if ((r.company === 'leumi' || r.company === 'mizrahi') && Array.isArray(r.txns)) {
+      Object.assign(out[out.length - 1], transferEvidence(r.company, r.txns, now));
+    }
     if (r.company === 'hapoalim' && Array.isArray(r.txns)) {
       const today = israelDateKey(now);
       out[out.length - 1].includedPending = r.txns.flatMap(t => {

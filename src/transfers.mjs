@@ -1,4 +1,5 @@
 import { getDb } from './firestore.mjs';
+import { detectTransfersInTransit } from './transfer-transit.mjs';
 import { israelDateKey } from './budget.mjs';
 import { loadBankAccounts, computeCardMinimums, BANK_LABELS, ALERTS_COLLECTION } from './accounts.mjs';
 
@@ -297,19 +298,24 @@ export function computeTransfersPlan({ accounts, cardTxns, now = new Date(), con
   items.sort(byDate);
   const upcomingTotal = sumItems(items);
   const transfersIn = mizrahi.transferToHapoalim + leumi.transferToHapoalim;
+  const transfersInTransit = detectTransfersInTransit(byCompany, cardTxns, now);
+  const inTransitTotal = round2(transfersInTransit.reduce((sum, t) => sum + t.amount, 0));
   const buffer = cfg.buffers.hapoalim;
   // Shortfalls on Mizrahi/Leumi are topped up from Hapoalim, so reserve them before recommending the money-market fund.
   const topUpsOut = mizrahi.shortfall + leumi.shortfall;
-  const projectedAvailable = hInfo.balance === null ? null : round2(hInfo.balance + transfersIn - topUpsOut - upcomingTotal - buffer);
+  const projectedAvailable = hInfo.balance === null ? null : round2(hInfo.balance + transfersIn + inTransitTotal - topUpsOut - upcomingTotal - buffer);
   // A Hapoalim balance older than moneyMarketPushMaxAgeHours (or missing) never yields a money-market recommendation.
   const hUpdDate = hInfo.updatedAt ? new Date(hInfo.updatedAt) : null;
   const moneyMarketSkippedStale = hInfo.missing || !hUpdDate
     || now.getTime() - hUpdDate.getTime() > cfg.moneyMarketPushMaxAgeHours * HOUR_MS;
-  const moneyMarketRecommendation = !moneyMarketSkippedStale && projectedAvailable !== null && projectedAvailable >= cfg.moneyMarketMin
-    ? Math.floor(projectedAvailable / 1000) * 1000 : 0;
+  // Do not recommend investing money that has not yet arrived in Hapoalim.
+  const availableForInvestment = projectedAvailable === null ? null : round2(projectedAvailable - inTransitTotal);
+  const moneyMarketRecommendation = !moneyMarketSkippedStale && availableForInvestment !== null && availableForInvestment >= cfg.moneyMarketMin
+    ? Math.floor(availableForInvestment / 1000) * 1000 : 0;
   const hapoalim = {
     ...hInfo, salaryDate: salaries.household, horizon, items, upcomingTotal, transfersIn, topUpsOut, buffer,
     projectedAvailable, moneyMarketRecommendation, moneyMarketSkippedStale,
+    transfersInTransit, inTransitTotal,
   };
 
   return {
@@ -399,8 +405,9 @@ function accountForecast(plan, c, actions) {
       outgoing += x.amount;
     }
   }
-  const balance = round2(a.balance + incoming - outgoing - a.upcomingTotal);
-  return { incoming, outgoing, balance, free: round2(balance - a.buffer) };
+  const inTransit = c === 'hapoalim' ? (a.inTransitTotal ?? 0) : 0;
+  const balance = round2(a.balance + incoming + inTransit - outgoing - a.upcomingTotal);
+  return { incoming, outgoing, inTransit, balance, free: round2(balance - a.buffer) };
 }
 
 function selectedActions(plan, { push = false, omitMoneyMarket = false } = {}) {
@@ -421,7 +428,7 @@ function forecastText(a, f) {
     const gap = ils(-f.free);
     if (a.company !== 'hapoalim') {
       const base = a.items.length ? 'מספיק לחיובים' : 'אין חיובים צפויים';
-      return { icon: '✅', text: base + ', אך ' + gap + ' מתחת לכרית' };
+      return { icon: '⚠️', text: base + ', אך ' + gap + ' מתחת לכרית' };
     }
     return { icon: '⚠️', text: 'מספיק לחיובים, אך חסרים ' + gap + ' לכרית' };
   }
@@ -429,11 +436,37 @@ function forecastText(a, f) {
   return { icon: '✅', text: ils(f.free) + ' מעל הכרית' };
 }
 
+const transitLine = t => '⏳ ' + ils(t.amount) + ' מ' + LABEL[t.from] + ' בדרך ל' + LABEL[t.to];
+
+function deficitHeadline(plan, actions) {
+  const deficits = [];
+  for (const c of ['hapoalim', 'mizrahi', 'leumi']) {
+    const a = plan.accounts[c];
+    const f = accountForecast(plan, c, actions);
+    if (f && f.free <= -0.5) deficits.push({ a, f });
+  }
+  if (!deficits.length) return null;
+  if (deficits.length === 1) {
+    const { a, f } = deficits[0];
+    return '<b>⚠️ חסרים ב' + a.label + ' ' + ils(-f.free) + ' להשלמת הכרית' + '</b>';
+  }
+  return '<b>⚠️ חסר להשלמת הכרית: ' +
+    deficits.map(({ a, f }) => 'ב' + a.label + ' ' + ils(-f.free)).join(', ') + '</b>';
+}
+
 // Same compact message for /transfers and automatic pushes.
 export function formatTransfersMessage(plan, options = {}) {
   const actions = selectedActions(plan, options);
-  const lines = actions.length ? actions.map(actionLine) : ['<b>✅ אין צורך בהעברות</b>'];
-  if (actions.length < 3) lines.push('');
+  const warning = deficitHeadline(plan, actions);
+  const transit = (plan.accounts.hapoalim?.transfersInTransit ?? []).map(transitLine);
+  const lines = actions.map(actionLine);
+  if (warning) lines.push(warning);
+  lines.push(...transit);
+  if (!lines.length) {
+    const missing = Object.values(plan.accounts).some(a => a.missing);
+    lines.push(missing ? '<b>⚠️ חסרים נתונים על אחד החשבונות</b>' : '<b>✅ אין צורך בהעברות</b>');
+  }
+  if (lines.length < 3) lines.push('');
 
   for (const c of ['hapoalim', 'mizrahi', 'leumi']) {
     const a = plan.accounts[c];
@@ -467,6 +500,7 @@ export function formatTransfersDetails(plan) {
       if (i.includedAmount) lines.push('   היתרה בבנק כבר מנוכה בחיובים הממתינים האלה: ' + ils(i.includedAmount));
     }
     const f = accountForecast(plan, c, actions);
+    for (const t of (c === 'hapoalim' ? (a.transfersInTransit ?? []) : [])) lines.push(transitLine(t));
     if (f.incoming) lines.push('נכנס מהעברות מומלצות: +' + ils(f.incoming));
     if (f.outgoing) lines.push('יוצא מהעברות מומלצות: -' + ils(f.outgoing));
     lines.push('יתרה צפויה בבנק: ' + ils(f.balance));

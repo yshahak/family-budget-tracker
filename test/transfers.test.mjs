@@ -89,7 +89,7 @@ describe('salary accounts', () => {
     assert.equal(l.shortfall, 0);
     assert.deepEqual(transfersActions(plan), []);
     const msg = formatTransfersMessage(plan);
-    assert.match(msg, /אין צורך בהעברות/);
+    assert.match(msg, /^<b>⚠️ חסר להשלמת הכרית: במזרחי ₪1,363, בלאומי ₪856<\/b>/);
     assert.doesNotMatch(msg, /⚠️ העבר/);
   });
 
@@ -262,7 +262,7 @@ describe('(c) action-first message layout', () => {
 
   test('Mizrahi below its cushion but able to pay is explained plainly', () => {
     const plan = computeTransfersPlan({ accounts: accounts(6000, 127, 1600), cardTxns: [], now: NOW });
-    assert.match(formatTransfersMessage(plan), /✅ <b>מזרחי<\/b>: כעת ₪127 ← עד 31\/12: אין חיובים צפויים, אך ₪1,373 מתחת לכרית/);
+    assert.match(formatTransfersMessage(plan), /⚠️ <b>מזרחי<\/b>: כעת ₪127 ← עד 31\/12: אין חיובים צפויים, אך ₪1,373 מתחת לכרית/);
   });
 
   test('transfers below 500 are not listed as actions', () => {

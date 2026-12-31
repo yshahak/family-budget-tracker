@@ -3,6 +3,7 @@ import { createScraper as createNewScraper, CompanyTypes as NewCompanyTypes } fr
 import puppeteer from 'puppeteer';
 import { SCRAPE_PROFILES, HAPOALIM_TOKEN_SECRET } from './config.mjs';
 import { startOtpWatcher } from './hapoalim-otp.mjs';
+import { transferEvidence } from './transfer-transit.mjs';
 import { readSecret, writeSecretVersion, redactSecrets } from './secret-manager.mjs';
 
 // Patterns that indicate internal bank transfers or credit card payments
@@ -324,7 +325,8 @@ export async function scrapeAll(startDate, { companies, delayMs = 0, profiles: p
         } else {
           console.log(`[scraper] ${profile.name} / account ${redactSecrets(account.accountNumber)}: ${txns.length} txns`);
         }
-        results.push({ owner: profile.name, company: profile.company, accountNumber: account.accountNumber, txns, balance: account.balance, balanceOnly: profile.balanceOnly === true });
+        results.push({ owner: profile.name, company: profile.company, accountNumber: account.accountNumber, txns, balance: account.balance, balanceOnly: profile.balanceOnly === true,
+          ...(['hapoalim', 'leumi', 'mizrahi'].includes(profile.company) ? { transferEvidence: transferEvidence(profile.company, account.txns || []) } : {}) });
       }
     } catch (e) {
       const safeErr = redactSecrets(e?.message ?? String(e), secrets);
