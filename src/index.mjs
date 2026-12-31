@@ -16,7 +16,7 @@ import { mountBudgetApi } from './budget-api.mjs';
 import { mountTagApi } from './tag-api.mjs';
 import { getProjectsSummary, formatProjectsSummaryMessage, checkProjectOverPlanAlerts } from './projects.mjs';
 import { maybeSendCardMinimumAlert } from './accounts.mjs';
-import { loadTransfersPlan, formatTransfersMessage } from './transfers.mjs';
+import { loadTransfersPlan, formatTransfersMessage, formatTransfersDetails } from './transfers.mjs';
 import { isAllowedChat, requireSchedulerToken, requireWebhookSecret } from './auth.mjs';
 
 // Memo (bank beneficiary/reference detail) only exists once a transaction settles, and is
@@ -183,12 +183,23 @@ getBot().onText(/\/status/, async (msg) => {
   }
 });
 
-// /transfers command — recommended transfers between the checking accounts
-getBot().onText(/^\/transfers(@\w+)?\s*$/, async (msg) => {
-  if (!checkChatAllowed(msg.chat?.id, '/transfers')) return;
+// /transfers — short recommendation; /transfers_details — full breakdown
+getBot().onText(/^\/(transfers(?:_details)?)(?:@\w+)?(?:\s+(פירוט|details))?\s*$/, async (msg, match) => {
+  const details = match[1] === 'transfers_details' || !!match[2];
+  if (!checkChatAllowed(msg.chat?.id, details ? '/transfers_details' : '/transfers')) return;
   try {
     const plan = await loadTransfersPlan();
-    await getBot().sendMessage(msg.chat.id, formatTransfersMessage(plan), { parse_mode: 'HTML' });
+    const text = details ? formatTransfersDetails(plan) : formatTransfersMessage(plan);
+    // Split only between lines so HTML tags and individual items remain intact.
+    let chunk = '';
+    for (const line of text.split('\n')) {
+      if (chunk && chunk.length + line.length + 1 > 4000) {
+        await getBot().sendMessage(msg.chat.id, chunk, { parse_mode: 'HTML' });
+        chunk = '';
+      }
+      chunk += (chunk ? '\n' : '') + line;
+    }
+    if (chunk) await getBot().sendMessage(msg.chat.id, chunk, { parse_mode: 'HTML' });
   } catch (e) {
     console.error('[transfers] error:', e.message);
     await getBot().sendMessage(msg.chat.id, '❌ שגיאה בחישוב ההעברות').catch(() => {});

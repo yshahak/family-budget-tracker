@@ -40,7 +40,9 @@ export const TRANSFERS_CONFIG = {
       { day: 1, amount: -2400, label: 'הוראת קבע מפועלים', incoming: true },
     ],
     hapoalim: [
-      { day: 1, amount: 8750, label: 'הוראות קבע 1 לחודש' },
+      // 31/12/2026: Psagot reduced from ₪6,150 to ₪500 starting January 2027.
+      // ₪3,100 = Psagot ₪500 + transfer to Leumi ₪2,400 + IBI ₪200.
+      { day: 1, amount: 8750, label: 'הוראות קבע 1 לחודש', changes: [{ from: '2027-01-01', amount: 3100 }], psagot: true },
       { day: 10, amount: 1524, label: 'הלוואת מנורה' },
     ],
   },
@@ -137,13 +139,101 @@ function fixedItems(list, today, horizon) {
   const out = [];
   for (const o of list ?? []) {
     for (const date of obligationOccurrences(o.day, today, horizon)) {
-      out.push({ kind: o.incoming ? 'incoming' : 'fixed', date, amount: o.amount, label: o.label });
+      out.push({ kind: o.incoming ? 'incoming' : 'fixed', date, amount: obligationAmount(o, date), label: o.label,
+        ...(o.psagot && date >= '2027-01-01' ? { psagotReduced: true } : {}) });
     }
   }
   return out;
 }
 
-const sumItems = items => round2(items.reduce((s, i) => s + i.amount, 0));
+function obligationAmount(o, date) {
+  let amount = o.amount;
+  for (const c of o.changes ?? []) if (date >= c.from) amount = c.amount;
+  return amount;
+}
+
+const recurringKind = text => {
+  const s = String(text ?? '');
+  if (/הוראת[-־ ]?קבע|הוראות קבע/.test(s)) return 'standing';
+  if (/מנורה/.test(s)) return 'menora';
+  if (/טפחות|משכנתא/.test(s)) return 'mortgage';
+  return null;
+};
+
+// Hapoalim's reported balance already deducts pending future-dated bank rows.
+// Count each recurring obligation once, using the expected amount for its date.
+function reconcilePending(company, a, items, txns, today, cfg) {
+  if (company !== 'hapoalim' || !a) return items;
+  let pending;
+  if (Array.isArray(a.includedPending)) {
+    pending = a.includedPending;
+  } else {
+    const balanceAt = toDate(a.updatedAt);
+    pending = (txns ?? []).filter(t => {
+      if (t.status !== 'pending' || !a.accountNumber || String(t.accountNumber ?? '') !== String(a.accountNumber)) return false;
+      if (a.owner && t.owner && t.owner !== a.owner) return false;
+      const created = toDate(t.createdAt);
+      if (created && balanceAt && created > balanceAt) return false;
+      const d = toDate(t.date);
+      const date = d ? keyOf(d) : null;
+      return date && (date > today || (balanceAt && date > keyOf(balanceAt)));
+    });
+  }
+
+  const obligations = [
+    ...(cfg.obligations[company] ?? []),
+    ...(cfg.mortgageBank === company ? [{ day: cfg.mortgageDay, amount: cfg.mortgageAmount, label: 'משכנתא טפחות' }] : []),
+  ].filter(o => !o.incoming && recurringKind(o.label));
+
+  const groups = new Map();
+  for (const t of pending) {
+    const d = toDate(t.date);
+    const amount = Number(t.chargedAmount);
+    if (!d || !Number.isFinite(amount) || amount >= 0) continue;
+    const date = keyOf(d);
+    const kind = recurringKind(t.description);
+    if (!kind) continue;
+    // Banks may move a recurring charge a few days forward/backward around weekends.
+    const candidates = obligations.filter(o => recurringKind(o.label) === kind);
+    let match = null;
+    for (const o of candidates) {
+      const scheduled = date.slice(0, 8) + String(o.day).padStart(2, '0');
+      const distance = Math.abs(new Date(date + 'T00:00:00Z') - new Date(scheduled + 'T00:00:00Z')) / DAY_MS;
+      if (distance <= 5 || (kind === 'standing' && Number(date.slice(8, 10)) <= 6)) {
+        match = { o, scheduled };
+        break;
+      }
+    }
+    if (!match) continue;
+    const k = kind + '|' + match.scheduled;
+    const g = groups.get(k) ?? { ...match, included: 0 };
+    g.included += -amount;
+    groups.set(k, g);
+  }
+
+  for (const g of groups.values()) {
+    const included = round2(g.included);
+    const item = items.find(i => (i.kind === 'fixed') && i.label === g.o.label && i.date === g.scheduled);
+    if (item) {
+      item.includedAmount = included;
+      continue;
+    }
+    const expected = obligationAmount(g.o, g.scheduled);
+    if (g.scheduled <= today) {
+      // The saved balance predates this due date and its pending rows are still outstanding.
+      // Only correct the difference caused by the reduced Psagot orders.
+      if (g.o.psagot && g.scheduled >= '2027-01-01' && included !== expected && g.included === g.o.amount) {
+        items.push({ kind: 'adjustment', date: g.scheduled, amount: round2(expected - included), label: 'תיקון לתחזית הישנה של פסגות' });
+      }
+    } else {
+      // Already deducted by the bank, but due after this horizon.
+      items.push({ kind: 'adjustment', date: g.scheduled, amount: -included, label: 'ניכוי עתידי שכבר כלול ביתרה, אחרי תקופת התחזית' });
+    }
+  }
+  return items.sort(byDate);
+}
+
+const sumItems = items => round2(items.reduce((s, i) => s + i.amount - (i.includedAmount ?? 0), 0));
 const byDate = (a, b) => a.date.localeCompare(b.date);
 
 // ── Plan ────────────────────────────────────────────────────────────────────
@@ -203,6 +293,7 @@ export function computeTransfersPlan({ accounts, cardTxns, now = new Date(), con
     ...fixedItems(cfg.obligations.hapoalim, today, horizon),
   ];
   if (cfg.mortgageBank === 'hapoalim') items.push(...fixedItems([mortgage], today, horizon));
+  reconcilePending('hapoalim', byCompany.hapoalim, items, cardTxns, today, cfg);
   items.sort(byDate);
   const upcomingTotal = sumItems(items);
   const transfersIn = mizrahi.transferToHapoalim + leumi.transferToHapoalim;
@@ -264,9 +355,9 @@ export function transfersActions(plan, cfg = TRANSFERS_CONFIG) {
 const LABEL = { hapoalim: 'פועלים', mizrahi: 'מזרחי', leumi: 'לאומי' };
 
 export function actionLine(a) {
-  if (a.kind === 'to_hapoalim') return '• העבר ' + ils(a.amount) + ' מ' + LABEL[a.bank] + ' לפועלים';
-  if (a.kind === 'money_market') return '• העבר ' + ils(a.amount) + ' מפועלים לקרן כספית' + (a.stale ? ' (יתרת פועלים לא עדכנית)' : '');
-  return '• ⚠️ העבר ' + ils(a.amount) + ' מפועלים ל' + LABEL[a.bank] + ' לפני החיוב הקרוב';
+  if (a.kind === 'to_hapoalim') return '<b>➡️ להעביר עכשיו: ' + ils(a.amount) + ' מ' + LABEL[a.bank] + ' לפועלים</b>';
+  if (a.kind === 'money_market') return '<b>➡️ להעביר עכשיו: ' + ils(a.amount) + ' מפועלים לקרן כספית</b>' + (a.stale ? ' (יתרת פועלים לא עדכנית)' : '');
+  return '<b>⚠️ להעביר עכשיו: ' + ils(a.amount) + ' מפועלים ל' + LABEL[a.bank] + ' לפני החיוב הקרוב</b>';
 }
 
 // Signature for push dedup: each action rounded to the nearest 500, plus the salary-cycle month.
@@ -291,57 +382,110 @@ function stamp(iso) {
 }
 
 const itemText = i => esc(i.label) + ' ' + dm(i.date) + ' ' + (i.amount < 0 ? '+' : '') + ils(Math.abs(i.amount));
-const itemsText = items => items.length ? items.map(itemText).join(' · ') : 'אין';
 
-// Action-first: "לביצוע עכשיו" block on top, compact breakdown below.
-// opts.push = true for the automatic push (no "nothing to do" line, push title).
-export function formatTransfersMessage(plan, { push = false, omitMoneyMarket = false } = {}) {
-  const A = plan.accounts;
-  const actions = transfersActions(plan).filter(a => !(omitMoneyMarket && a.kind === 'money_market'))
-    .filter(a => !(push && (a.bank === 'mizrahi' || a.bank === 'leumi') && salaryBankTooOld(A[a.bank], new Date(plan.generatedAt))));
-  const lines = [];
-  if (push) lines.push('💸 <b>המלצת העברות בין חשבונות</b>', '');
-  lines.push('<b>לביצוע עכשיו:</b>');
-  if (actions.length) for (const a of actions) lines.push(actionLine(a));
-  else if (!push) lines.push('• אין העברות לביצוע כרגע.');
-  lines.push('');
+// Compute the displayed remainder using only the actions actually shown in this message.
+function accountForecast(plan, c, actions) {
+  const a = plan.accounts[c];
+  if (a.missing) return null;
+  let incoming = 0, outgoing = 0;
+  for (const x of actions) {
+    if (x.kind === 'to_hapoalim') {
+      if (c === 'hapoalim') incoming += x.amount;
+      if (c === x.bank) outgoing += x.amount;
+    } else if (x.kind === 'shortfall') {
+      if (c === 'hapoalim') outgoing += x.amount;
+      if (c === x.bank) incoming += x.amount;
+    } else if (x.kind === 'money_market' && c === 'hapoalim') {
+      outgoing += x.amount;
+    }
+  }
+  const balance = round2(a.balance + incoming - outgoing - a.upcomingTotal);
+  return { incoming, outgoing, balance, free: round2(balance - a.buffer) };
+}
 
-  lines.push('🏦 <b>יתרות:</b> ' + ['hapoalim', 'mizrahi', 'leumi'].map(c => {
-    const a = A[c];
-    if (a.missing) return a.label + ' — אין נתון';
-    return a.label + ' ' + ils(a.balance) + ' (' + stamp(a.updatedAt) + (a.stale ? ' ⚠️ ישן' : '') + ')';
-  }).join(' · '));
+function selectedActions(plan, { push = false, omitMoneyMarket = false } = {}) {
+  return transfersActions(plan).filter(a => !(omitMoneyMarket && a.kind === 'money_market'))
+    .filter(a => !(push && (a.bank === 'mizrahi' || a.bank === 'leumi') && salaryBankTooOld(plan.accounts[a.bank], new Date(plan.generatedAt))));
+}
 
-  for (const c of ['mizrahi', 'leumi']) {
-    const a = A[c];
-    if (a.missing) { lines.push('<b>' + a.label + '</b>: אין יתרה שמורה'); continue; }
-    let status;
-    if (a.shortfall > 0) status = '⚠️ חסר ' + ils(a.shortfall);
-    else if (a.transferToHapoalim >= TRANSFERS_CONFIG.actionMinTransfer) status = '➡️ ' + ils(a.transferToHapoalim) + ' לפועלים';
-    else status = '✅';
-    lines.push('<b>' + a.label + '</b> (עד ' + dm(a.horizon) + '): צפוי ' + ils(a.upcomingTotal) + ' — ' + itemsText(a.items) +
-      ' · כרית ' + ils(a.buffer) + ' · נטו ' + ils(a.net) + ' ' + status);
+function staleText(a, plan) {
+  const updated = toDate(a.updatedAt);
+  const now = toDate(plan.generatedAt) ?? new Date();
+  if (!updated) return ' (אין מועד עדכון)';
+  return now.getTime() - updated.getTime() > DAY_MS ? ' (יתרה מ־' + stamp(a.updatedAt) + ')' : '';
+}
+
+function forecastText(a, f) {
+  if (f.balance < 0) return { icon: '⚠️', text: 'צפוי מינוס ' + ils(-f.balance) };
+  if (f.free < 0) {
+    const gap = ils(-f.free);
+    if (a.company !== 'hapoalim') {
+      const base = a.items.length ? 'מספיק לחיובים' : 'אין חיובים צפויים';
+      return { icon: '✅', text: base + ', אך ' + gap + ' מתחת לכרית' };
+    }
+    return { icon: '⚠️', text: 'מספיק לחיובים, אך חסרים ' + gap + ' לכרית' };
+  }
+  if (Math.round(f.free) === 0) return { icon: '✅', text: 'נשארת בדיוק הכרית' };
+  return { icon: '✅', text: ils(f.free) + ' מעל הכרית' };
+}
+
+// Same compact message for /transfers and automatic pushes.
+export function formatTransfersMessage(plan, options = {}) {
+  const actions = selectedActions(plan, options);
+  const lines = actions.length ? actions.map(actionLine) : ['<b>✅ אין צורך בהעברות</b>'];
+  if (actions.length < 3) lines.push('');
+
+  for (const c of ['hapoalim', 'mizrahi', 'leumi']) {
+    const a = plan.accounts[c];
+    if (a.missing) { lines.push('⚠️ <b>' + a.label + '</b>: אין נתון על היתרה'); continue; }
+    const f = accountForecast(plan, c, actions);
+    const d = forecastText(a, f);
+    lines.push(d.icon + ' <b>' + a.label + '</b>: כעת ' + ils(a.balance) + staleText(a, plan) +
+      ' ← עד ' + dm(a.horizon) + ': ' + d.text);
   }
 
-  const h = A.hapoalim;
-  if (h.missing) lines.push('<b>פועלים</b>: אין יתרה שמורה', 'יתרת פועלים ישנה, לא מחשב המלצת קרן כספית');
-  else {
-    lines.push('<b>פועלים</b> (עד ' + dm(h.horizon) + '): צפוי ' + ils(h.upcomingTotal) + ' — ' + itemsText(h.items) +
-      (h.transfersIn > 0 ? ' · נכנס מהעברות ' + ils(h.transfersIn) : '') +
-      (h.topUpsOut > 0 ? ' · כיסוי חוסרים ' + ils(h.topUpsOut) : '') +
-      ' · כרית ' + ils(h.buffer) + ' · פנוי ' + ils(h.projectedAvailable) +
-      (h.moneyMarketRecommendation > 0 && !omitMoneyMarket ? ' · 💰 לקרן כספית ' + ils(h.moneyMarketRecommendation) : ''));
-    if (h.moneyMarketSkippedStale) lines.push('יתרת פועלים ישנה, לא מחשב המלצת קרן כספית');
-    if (h.stale) lines.push('⚠️ יתרת פועלים לא עודכנה מעל 36 שעות');
+  const unmet = (plan.cardMinimums ?? []).filter(m => !m.met);
+  if (unmet.length) {
+    lines.push('💳 חסר למינימום: ' + unmet.map(m => esc(m.label) + ' ' + ils(m.remaining)).join(', '));
   }
+  lines.push('לפירוט: /transfers_details');
+  return lines.join('\n').trim();
+}
 
+export function formatTransfersDetails(plan) {
+  const actions = selectedActions(plan);
+  const lines = ['💸 <b>פירוט תחזית העברות</b>'];
+  for (const c of ['hapoalim', 'mizrahi', 'leumi']) {
+    const a = plan.accounts[c];
+    lines.push('', '<b>' + a.label + '</b> — תחזית עד ' + dm(a.horizon));
+    if (a.missing) { lines.push('אין יתרה שמורה'); continue; }
+    lines.push('יתרה בבנק: ' + ils(a.balance) + staleText(a, plan));
+    if (!a.items.length) lines.push('אין חיובים צפויים בתקופה הזו');
+    for (const i of a.items) {
+      lines.push('• ' + itemText(i));
+      if (i.psagotReduced) lines.push('   כולל פסגות ₪500, לאומי ₪2,400 ו־IBI ‏₪200');
+      if (i.includedAmount) lines.push('   היתרה בבנק כבר מנוכה בחיובים הממתינים האלה: ' + ils(i.includedAmount));
+    }
+    const f = accountForecast(plan, c, actions);
+    if (f.incoming) lines.push('נכנס מהעברות מומלצות: +' + ils(f.incoming));
+    if (f.outgoing) lines.push('יוצא מהעברות מומלצות: -' + ils(f.outgoing));
+    lines.push('יתרה צפויה בבנק: ' + ils(f.balance));
+    lines.push('כרית רצויה: ' + ils(a.buffer));
+    const d = forecastText(a, f);
+    lines.push(d.icon + ' ' + d.text);
+  }
+  if (plan.accounts.hapoalim.moneyMarketSkippedStale) {
+    lines.push('', 'יתרת פועלים ישנה או חסרה, לכן אין המלצה לקרן כספית');
+  }
   if (plan.cardMinimums?.length) {
-    lines.push('💳 <b>מינימום כרטיסים:</b> ' + plan.cardMinimums.map(m =>
-      esc(m.label) + ' ₪' + Math.round(m.spent).toLocaleString('he-IL') + ' / ₪' + m.target.toLocaleString('he-IL') +
-      (m.met ? ' ✅' : ' (חסר ₪' + Math.round(m.remaining).toLocaleString('he-IL') + ')')).join(' · '));
+    lines.push('', '<b>💳 מינימום כרטיסים</b>');
+    for (const m of plan.cardMinimums) {
+      lines.push('• ' + esc(m.label) + ': ' + ils(m.spent) + ' מתוך ' + ils(m.target) +
+        (m.met ? ' ✅' : ' — חסרים ' + ils(m.remaining)));
+    }
   }
-  if (plan.mortgageBank !== 'hapoalim') lines.push('ℹ️ המשכנתא מחושבת על ' + (BANK_LABELS[plan.mortgageBank] ?? plan.mortgageBank));
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (plan.mortgageBank !== 'hapoalim') lines.push('', 'ℹ️ המשכנתא מחושבת על ' + (BANK_LABELS[plan.mortgageBank] ?? plan.mortgageBank));
+  return lines.join('\n');
 }
 
 // ── Automatic push (deduped by action signature in budget_alerts/transfers_push_state) ──

@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeTransfersPlan, formatTransfersMessage, maybePushTransfersRecommendation, nextSalaryDates,
-  salaryHorizon, transfersActions, transfersSignature,
+  salaryHorizon, transfersActions, transfersSignature, formatTransfersDetails,
 } from '../src/transfers.mjs';
 
 const NOW = new Date('2026-12-23T12:00:00+02:00');
@@ -89,7 +89,7 @@ describe('salary accounts', () => {
     assert.equal(l.shortfall, 0);
     assert.deepEqual(transfersActions(plan), []);
     const msg = formatTransfersMessage(plan);
-    assert.match(msg, /אין העברות לביצוע כרגע/);
+    assert.match(msg, /אין צורך בהעברות/);
     assert.doesNotMatch(msg, /⚠️ העבר/);
   });
 
@@ -134,7 +134,7 @@ describe('salary accounts', () => {
     });
     assert.equal(plan.accounts.mizrahi.shortfall, 3900);
     assert.equal(plan.accounts.leumi.shortfall, 0);
-    assert.match(formatTransfersMessage(plan), /⚠️ העבר ₪3,900 מפועלים למזרחי לפני החיוב הקרוב/);
+    assert.match(formatTransfersMessage(plan), /⚠️ להעביר עכשיו: ₪3,900 מפועלים למזרחי לפני החיוב הקרוב/);
   });
 
   test('ignored rows and already billed rows are not upcoming', () => {
@@ -202,7 +202,7 @@ describe('Hapoalim money-market recommendation', () => {
     assert.equal(h.transfersIn, 4800 + 2700);
     assert.equal(h.projectedAvailable, Math.round((32132.43 + 7500 - 843 - 5000) * 100) / 100);
     assert.equal(h.moneyMarketRecommendation, 33000);
-    assert.match(formatTransfersMessage(plan), /• העבר ₪33,000 מפועלים לקרן כספית/);
+    assert.match(formatTransfersMessage(plan), /➡️ להעביר עכשיו: ₪33,000 מפועלים לקרן כספית/);
   });
 
   test('< 5000 available -> no recommendation', () => {
@@ -233,22 +233,36 @@ describe('Hapoalim money-market recommendation', () => {
 });
 
 describe('(c) action-first message layout', () => {
-  test('starts with "לביצוע עכשיו" and one line per action, breakdown after a blank line', () => {
+  test('starts with actions, then one line per account, for manual and push messages', () => {
     const plan = computeTransfersPlan({ accounts: accounts(7000, 18000, 14000, freshJan), cardTxns: JAN_BILLS, now: JAN1 });
-    const msg = formatTransfersMessage(plan);
-    const lines = msg.split('\n');
-    assert.equal(lines[0], '<b>לביצוע עכשיו:</b>');
-    assert.equal(lines[1], '• העבר ₪12,300 ממזרחי לפועלים');
-    assert.equal(lines[2], '• העבר ₪9,700 מלאומי לפועלים');
-    assert.equal(lines[3], '• העבר ₪15,000 מפועלים לקרן כספית');
-    assert.equal(lines[4], '');
-    assert.match(lines[5], /^🏦 <b>יתרות:<\/b>/);
-    assert.match(msg, /מינימום כרטיסים/);
+    for (const push of [false, true]) {
+      const msg = formatTransfersMessage(plan, { push });
+      const lines = msg.split('\n');
+      assert.equal(lines[0], '<b>➡️ להעביר עכשיו: ₪12,300 ממזרחי לפועלים</b>');
+      assert.equal(lines[1], '<b>➡️ להעביר עכשיו: ₪9,700 מלאומי לפועלים</b>');
+      assert.equal(lines[2], '<b>➡️ להעביר עכשיו: ₪15,000 מפועלים לקרן כספית</b>');
+      for (const name of ['פועלים', 'מזרחי', 'לאומי']) {
+        assert.equal(lines.filter(l => l.includes('<b>' + name + '</b>: כעת')).length, 1);
+      }
+      assert.ok(lines.length <= 8);
+      assert.doesNotMatch(msg, /כרטיס \d+ \d\d\/\d\d/);
+      assert.doesNotMatch(msg, /יתרה מ־/);
+      assert.match(lines.at(-1), /\/transfers_details/);
+    }
+    const details = formatTransfersDetails(plan);
+    assert.match(details, /• כרטיס 5157 02\/01 ₪2,737/);
+    assert.match(details, /<b>💳 מינימום כרטיסים<\/b>/);
   });
 
-  test('no actions -> "אין העברות לביצוע כרגע" (manual), push variant omits it', () => {
-    const plan = computeTransfersPlan({ accounts: accounts(6000, 1400, 1400), cardTxns: [], now: NOW });
-    assert.match(formatTransfersMessage(plan), /^<b>לביצוע עכשיו:<\/b>\n• אין העברות לביצוע כרגע\./);
+  test('no actions -> "אין צורך בהעברות" (manual and push)', () => {
+    const plan = computeTransfersPlan({ accounts: accounts(6000, 1600, 1600), cardTxns: [], now: NOW });
+    assert.match(formatTransfersMessage(plan), /^<b>✅ אין צורך בהעברות<\/b>/);
+    assert.equal(formatTransfersMessage(plan, { push: true }), formatTransfersMessage(plan));
+  });
+
+  test('Mizrahi below its cushion but able to pay is explained plainly', () => {
+    const plan = computeTransfersPlan({ accounts: accounts(6000, 127, 1600), cardTxns: [], now: NOW });
+    assert.match(formatTransfersMessage(plan), /✅ <b>מזרחי<\/b>: כעת ₪127 ← עד 31\/12: אין חיובים צפויים, אך ₪1,373 מתחת לכרית/);
   });
 
   test('transfers below 500 are not listed as actions', () => {
@@ -266,7 +280,18 @@ describe('(c) action-first message layout', () => {
     });
     assert.deepEqual(plan.cardMinimums.map(c => c.accountNumber), ['9923', '5157']);
     assert.equal(plan.cardMinimums[0].spent, 2100);
-    assert.match(formatTransfersMessage(plan), /מינימום כרטיסים/);
+    const msg = formatTransfersMessage(plan);
+    assert.match(msg, /💳 חסר למינימום: ישראכרט 5157 ₪3,000/);
+    assert.doesNotMatch(msg, /מקס 9923/);
+    const met = computeTransfersPlan({
+      accounts: accounts(6000, 1600, 1600),
+      cardTxns: [
+        card('9923', '2027-01-02T22:00:00Z', -2100, { date: '2026-12-05T10:00:00Z' }),
+        card('5157', '2027-01-02T22:00:00Z', -3100, { date: '2026-12-05T10:00:00Z' }),
+      ],
+      now: NOW,
+    });
+    assert.doesNotMatch(formatTransfersMessage(met), /💳/);
   });
 });
 
@@ -281,8 +306,8 @@ describe('(d) automatic push dedup', () => {
     let r = await maybePushTransfersRecommendation({ plan, now: JAN1, db, send });
     assert.equal(r.pushed, true);
     assert.equal(db.store.budget_alerts[0].id, 'transfers_push_state');
-    assert.match(sent[0], /לביצוע עכשיו/);
-    assert.match(sent[0], /• העבר ₪12,300 ממזרחי לפועלים/);
+    assert.match(sent[0], /^<b>➡️ להעביר עכשיו:/);
+    assert.match(sent[0], /₪12,300 ממזרחי לפועלים/);
 
     // same day again -> duplicate
     r = await maybePushTransfersRecommendation({ plan, now: new Date('2027-01-01T12:00:00+02:00'), db, send });
@@ -348,13 +373,14 @@ describe('(d) automatic push dedup', () => {
     };
     const old = await run(25);
     assert.equal(old.plan.accounts.hapoalim.moneyMarketRecommendation, 0);
-    assert.match(formatTransfersMessage(old.plan), /יתרת פועלים ישנה, לא מחשב המלצת קרן כספית/);
+    assert.match(formatTransfersMessage(old.plan), /<b>פועלים<\/b>: כעת ₪40,000 \(יתרה מ־22\/12/);
+    assert.match(formatTransfersDetails(old.plan), /אין המלצה לקרן כספית/);
     assert.doesNotMatch(formatTransfersMessage(old.plan), /מפועלים לקרן כספית/);
     assert.deepEqual([old.r.pushed, old.r.reason], [false, 'no_actions']);
     assert.equal(old.sent.length, 0);
     const ok = await run(23);
     assert.ok(ok.plan.accounts.hapoalim.moneyMarketRecommendation >= 5000);
-    assert.doesNotMatch(formatTransfersMessage(ok.plan), /יתרת פועלים ישנה/);
+    assert.doesNotMatch(formatTransfersMessage(ok.plan), /יתרה מ־/);
     assert.equal(ok.r.pushed, true);
     assert.equal(ok.sent.length, 1);
     assert.match(ok.sent[0], /מפועלים לקרן כספית/);

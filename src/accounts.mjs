@@ -38,6 +38,18 @@ export function extractBankBalances(results, now = new Date()) {
       balance: r.balance,
       updatedAt: now,
     });
+    // Save together with the balance, before transactions are written or a recommendation is pushed.
+    // An empty array clears previously saved pending rows when they settle or disappear.
+    if (r.company === 'hapoalim' && Array.isArray(r.txns)) {
+      const today = israelDateKey(now);
+      out[out.length - 1].includedPending = r.txns.flatMap(t => {
+        if (t.status !== 'pending' || !t.date) return [];
+        const d = new Date(t.date);
+        const amount = Number(t.chargedAmount);
+        if (Number.isNaN(d.getTime()) || !Number.isFinite(amount) || amount >= 0) return [];
+        return israelDateKey(d) > today ? [{ date: d.toISOString(), description: String(t.description ?? ''), chargedAmount: amount }] : [];
+      });
+    }
   }
   return out;
 }

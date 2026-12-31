@@ -48,7 +48,7 @@ describe('bank balances', () => {
       { owner: 'yaakov', company: 'max', accountNumber: '9923', txns: [], balance: 100 },
     ], NOW);
     assert.equal(out.length, 1);
-    assert.deepEqual(out[0], { id: 'hapoalim_12-345-0464', company: 'hapoalim', owner: 'yaakov', accountNumber: '12-345-0464', balance: 31500.5, updatedAt: NOW });
+    assert.deepEqual(out[0], { id: 'hapoalim_12-345-0464', company: 'hapoalim', owner: 'yaakov', accountNumber: '12-345-0464', balance: 31500.5, updatedAt: NOW, includedPending: [] });
   });
 
   test('saves to bank_accounts and not to budget_transactions', async () => {
