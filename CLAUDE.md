@@ -130,7 +130,7 @@ Cloud Run: `europe-west1`, 2Gi memory, CPU-always-allocated, max 1 instance, tim
 Four Cloud Scheduler jobs (Asia/Jerusalem timezone):
 - `budget-bot-cards-sun-thu` — `/scrape` every 2h 10:00–20:00, Sun–Thu
 - `budget-bot-cards-fri` — `/scrape` every 2h 10:00–16:00, Fri
-- `budget-bot-hapoalim` — `/scrape-hapoalim` at 10:00, Sun–Thu. On Friday, the 10:00 card run also syncs Hapoalim once (src/friday-hapoalim.mjs).
+- `budget-bot-hapoalim` — `/scrape-hapoalim` at 10:05, Sun–Fri
 - `budget-bot-daily-status` — `/daily-status` at 21:00, Sun–Fri
 
 Artifact Registry cleanup policy is set on `cloud-run-source-deploy` (delete images older than 7 days) — always verify this exists after creating a new Cloud Run service, don't wait for a surprise bill.

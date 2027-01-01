@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   createStandingOrderCategorizer, inferStandingOrderCategory, repairPendingStandingOrders,
 } from '../src/standing-order-category.mjs';
-import { runFridayHapoalim } from '../src/friday-hapoalim.mjs';
 
 function fakeDb(initial) {
   const data = structuredClone(initial);
@@ -98,37 +97,6 @@ test('repairing pending categories preserves manual, tagged, split and settled r
   assert.equal(t.wrong.categorySource, 'rule');
   for (const id of ['manual', 'tagged', 'split', 'other']) assert.equal(t[id].category, 'חשבונות');
   assert.equal(t.settled.category, 'אחר');
-});
-
-test('Friday card scheduler syncs Hapoalim once and never on other days or near Shabbat', async () => {
-  for (const iso of [
-    '2026-12-31T10:00:00+02:00',
-    '2027-01-02T10:00:00+02:00',
-    '2027-01-03T10:00:00+02:00',
-    '2027-01-01T08:30:00+02:00',
-    '2027-01-01T16:00:00+02:00',
-  ]) {
-    const db = fakeDb({});
-    const result = await runFridayHapoalim({
-      db, now: () => new Date(iso),
-      runPipeline: () => { throw new Error('unexpected scrape'); },
-    });
-    assert.equal(result.ran, false);
-  }
-
-  const db = fakeDb({ bank_accounts: { h: { company: 'hapoalim', updatedAt: '2026-12-31T10:06:00+02:00' } } });
-  const calls = [];
-  const args = {
-    db, now: () => new Date('2027-01-01T10:01:00+02:00'),
-    runPipeline: async options => { calls.push(options); return { errors: [] }; },
-  };
-  assert.equal((await runFridayHapoalim(args)).ran, true);
-  assert.equal((await runFridayHapoalim({ ...args, now: () => new Date('2027-01-01T12:00:00+02:00') })).ran, false);
-  assert.deepEqual(calls, [{ companies: ['hapoalim'] }]);
-
-  const fresh = fakeDb({ bank_accounts: { h: { company: 'hapoalim', updatedAt: '2027-01-01T09:00:00+02:00' } } });
-  assert.equal((await runFridayHapoalim({ ...args, db: fresh })).ran, false);
-  assert.equal(calls.length, 1);
 });
 
 test('pending identifiers match beneficiary bank accounts recorded in settled memos', async () => {

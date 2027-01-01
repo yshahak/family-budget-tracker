@@ -56,8 +56,7 @@ Automatically fetch Isracard + Max + Bank Hapoalim transactions for multiple car
 Cloud Scheduler (Asia/Jerusalem):
   Cards Sun-Thu: 0 10,12,14,16,18,20 * * 0-4  → POST /scrape
   Cards Friday:  0 10,12,14,16 * * 5           → POST /scrape
-  Hapoalim:      0 10 * * 0-4                  → POST /scrape-hapoalim
-  Hapoalim Fri:  Friday card run at 10:00      → also syncs Hapoalim once
+  Hapoalim:      5 10 * * 0-5                  → POST /scrape-hapoalim
         ▼
 Cloud Run: budget-bot (Node.js 22, 2Gi, CPU-always-allocated)
   /scrape          → isracard + max profiles only (fire-and-forget)
