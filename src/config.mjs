@@ -71,7 +71,7 @@ const profiles = [
     name: P1 + '-mizrahi',
     displayName: process.env.OWNER1_DISPLAY || 'Owner 1',
     company: 'mizrahi',
-    engine: resolveEngine('mizrahi', 'legacy'),
+    engine: resolveEngine('mizrahi', 'new'),
     balanceOnly: true,
     credentials: { username: process.env.MIZRAHI_USER, password: process.env.MIZRAHI_PASS },
   },

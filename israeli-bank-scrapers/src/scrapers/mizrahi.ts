@@ -290,7 +290,12 @@ class MizrahiScraper extends BaseScraperWithBrowser<ScraperSpecificCredentials> 
       loginUrl: LOGIN_URL,
       fields: createLoginFields(credentials),
       submitButtonSelector,
-      checkReadiness: async () => waitUntilElementDisappear(this.page, loginSpinnerSelector),
+      checkReadiness: async () => {
+        await waitUntilElementDisappear(this.page, loginSpinnerSelector);
+        // The Angular login form can render after the load event; fillInputs uses $eval, which fails immediately
+        // if #userNumberDesktopHeb is not in the DOM yet (seen on Cloud Run on 1 Jan 2027).
+        await waitUntilElementFound(this.page, usernameSelector);
+      },
       postAction: async () => postLogin(this.page),
       possibleResults: getPossibleLoginResults(this.page),
     };
