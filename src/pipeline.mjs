@@ -9,6 +9,8 @@ import { saveBankBalances, transactionResults } from './accounts.mjs';
 import { maybePushTransfersRecommendation } from './transfers.mjs';
 import { checkProjectOverPlanAlerts } from './projects.mjs';
 import { TELEGRAM_CHAT_ID } from './config.mjs';
+import { getDb } from './firestore.mjs';
+import { createStandingOrderCategorizer, repairPendingStandingOrders } from './standing-order-category.mjs';
 
 const DEFAULT_LOOKBACK_DAYS = 30;
 const MAX_CATCHUP_DAYS = 180;
@@ -103,7 +105,7 @@ export async function runPipeline({ companies, startDate: startDateOverride, not
   // something to do, deduped by action signature for 7 days. Never fails the pipeline.
   try {
     const bankScraped = (accounts ?? []).some(r => r.company === 'mizrahi' || r.company === 'leumi' || r.company === 'hapoalim');
-    if (bankScraped) {
+    if (bankScraped && notify) {
       const res = await maybePushTransfersRecommendation({
         send: t => getBot().sendMessage(TELEGRAM_CHAT_ID, t, { parse_mode: 'HTML' }),
       });
@@ -153,6 +155,24 @@ export async function runPipeline({ companies, startDate: startDateOverride, not
       if (carried.length) logger.info(`[pipeline] ${owner}/${accountNumber}: carried user decisions from purged pending`, { carried });
     }
     totalPendingResolved += pendingResolved;
+    const standingOrderCategory = createStandingOrderCategorizer({ company, accountNumber, owner, getDb });
+    const categorizeTxn = async txn => {
+      try {
+        const known = await standingOrderCategory(txn);
+        if (known) return known;
+      } catch (err) {
+        logger.error('Standing-order category lookup failed: ' + err.message, { id: txn._id ?? null });
+      }
+      return categorize(txn.description, txn.memo);
+    };
+    if (company === 'hapoalim') {
+      try {
+        const changed = await repairPendingStandingOrders({ db: getDb(), accountNumber, owner, lookup: standingOrderCategory });
+        if (changed) logger.info('[pipeline] Corrected pending standing-order categories', { changed });
+      } catch (err) {
+        logger.error('Correcting pending standing-order categories failed: ' + err.message);
+      }
+    }
     logger.info(`[pipeline] ${owner}/${accountNumber}: ${newTxns.length} new of ${txns.length}, ${pendingResolved} pending resolved`, {
       owner, accountNumber, newCount: newTxns.length, total: txns.length, pendingResolved,
     });
@@ -160,9 +180,12 @@ export async function runPipeline({ companies, startDate: startDateOverride, not
     // Memo/beneficiary detail only becomes available once a transaction settles — re-run
     // categorization now that it's here, unless the user already categorized it manually.
     for (const { id, txn, previousCategorySource } of resolved) {
-      if (isUserCategorized(previousCategorySource) || !txn.memo) continue;
+      if (isUserCategorized(previousCategorySource)) continue;
+      if (!txn.memo && company !== 'hapoalim') continue;
       try {
-        const { category, source } = await categorize(txn.description, txn.memo);
+        const { category, source } = txn.memo
+          ? await categorize(txn.description, txn.memo)
+          : (await standingOrderCategory(txn)) ?? { category: null, source: null };
         if (category) await updateCategoryAuto(id, category, source);
       } catch (err) {
         logger.error(`Failed to re-categorize resolved txn ${id}: ${err.message}`, { id, error: err.message });
@@ -171,7 +194,7 @@ export async function runPipeline({ companies, startDate: startDateOverride, not
 
     for (const txn of newTxns) {
       try {
-        let { category, source } = await categorize(txn.description, txn.memo);
+        let { category, source } = await categorizeTxn(txn);
         const carried = txn._carried ?? null;
         if (carried && isUserCategorized(carried.categorySource)) {
           category = carried.category ?? null;

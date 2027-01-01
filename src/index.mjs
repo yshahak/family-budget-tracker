@@ -5,6 +5,7 @@ import { runPipeline } from './pipeline.mjs';
 import { updateCategory, updateIgnored } from './dedup.mjs';
 import { saveRule } from './categorizer.mjs';
 import { getDb } from './firestore.mjs';
+import { runFridayHapoalim } from './friday-hapoalim.mjs';
 import { CATEGORIES } from './categories.mjs';
 import { getMonthlyBudgetInfo, txnMonthOf, getAllBucketsStatus, updateBucketAmount } from './budget.mjs';
 import { buildSummaryMessage, buildSummaryKeyboard, buildBucketMessage, buildBucketKeyboard, currentMonth, monthLabel } from './status.mjs';
@@ -46,7 +47,14 @@ app.post('/scrape', requireSchedulerToken, (req, res) => {
         getBot().sendMessage(TELEGRAM_CHAT_ID, `⚠️ <b>סריקת כרטיסים נכשלה חלקית</b>\n${errors.join('\n')}`, { parse_mode: 'HTML' }).catch(() => {});
       }
     })
-    .catch(e => console.error('[pipeline] unhandled error:', e));
+    .catch(e => console.error('[pipeline] unhandled error:', e))
+    .then(() => runFridayHapoalim({ db: getDb(), runPipeline }))
+    .then(result => {
+      if (result?.ran && result.errors?.length) {
+        getBot().sendMessage(TELEGRAM_CHAT_ID, ['❌ <b>סריקת פועלים נכשלה</b>', ...result.errors].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+      }
+    })
+    .catch(e => console.error('[pipeline] Friday Hapoalim error:', e));
 });
 
 // Daily status summary — triggered by Cloud Scheduler once a day
